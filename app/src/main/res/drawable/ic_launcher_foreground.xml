@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Logo «Neón»: contorno grueso de la D y una nota musical, con el degradado rosa → ámbar.
+     Dibujado en una cuadrícula de 1024 y achicado para que quepa en la zona segura del ícono. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group android:scaleX="0.8" android:scaleY="0.8" android:pivotX="512" android:pivotY="512" android:translateX="-25">
+        <!-- la D -->
+        <path android:pathData="M502,225 L285,225 L285,799 L502,799 A287,287 0,0 0,502 225 Z"
+            android:strokeWidth="70" android:strokeLineJoin="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="250" android:startY="190" android:endX="824" android:endY="834">
+                    <item android:offset="0" android:color="#FFFF5C8A" />
+                    <item android:offset="1" android:color="#FFFFB15C" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- palito y banderita de la nota -->
+        <path android:pathData="M500,378 L500,598 M500,372 Q610,388 598,488"
+            android:strokeWidth="38" android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="340" android:startY="360" android:endX="620" android:endY="730">
+                    <item android:offset="0" android:color="#FFFF6F86" />
+                    <item android:offset="1" android:color="#FFFF9E6A" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- cabeza de la nota -->
+        <group android:rotation="-22" android:pivotX="445" android:pivotY="644">
+            <path android:pathData="M357,644a88,64 0,1 0,176 0a88,64 0,1 0,-176 0z">
+                <aapt:attr name="android:fillColor">
+                    <gradient android:type="linear" android:startX="357" android:startY="580" android:endX="533" android:endY="708">
+                        <item android:offset="0" android:color="#FFFF7A80" />
+                        <item android:offset="1" android:color="#FFFF9C6C" />
+                    </gradient>
+                </aapt:attr>
+            </path>
+        </group>
+    </group>
+</vector>

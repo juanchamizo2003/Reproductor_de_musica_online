@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Logo para los widgets: fondo según el tema (claro u oscuro) y la D neón encima -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="rectangle"><corners android:radius="14dp"/><solid android:color="@color/ic_bg"/></shape></item>
+    <item android:drawable="@drawable/ic_launcher_foreground" />
+</layer-list>

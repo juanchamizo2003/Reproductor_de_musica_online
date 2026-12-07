@@ -1,0 +1,423 @@
+package com.jdct.reproductor
+
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.PlayerView
+import com.jdct.reproductor.data.Online
+import com.jdct.reproductor.data.VideoOpt
+import com.jdct.reproductor.data.YtDownloader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
+import org.schabi.newpipe.extractor.stream.StreamInfo
+
+/**
+ * Ver un video en pantalla completa: uno descargado (intent.data) o uno de YouTube en línea (extra «yt»).
+ * Gira con el teléfono; la música que sonaba se pausa sola (el video pide el sonido).
+ * En línea: elige sola la mejor calidad que el teléfono puede reproducir (480p con «Ahorro de datos» en datos móviles),
+ * y arriba se puede cambiar la calidad o bajarlo.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+class VideoActivity : ComponentActivity() {
+    private var player: ExoPlayer? = null
+    private lateinit var view: PlayerView
+    private lateinit var bar: LinearLayout
+    private lateinit var loading: View
+    private lateinit var qualityBtn: TextView
+    private var opts: List<VideoOpt> = emptyList()
+    private var info: StreamInfo? = null
+    private var cur: VideoOpt? = null
+    @Volatile private var ytUrl: String? = null
+    /** La lista de videos (los resultados de la búsqueda): [url] conocido o [q] para buscar */
+    /** [song]: el enlace de la canción en YouTube Music (solo audio con su portada): plan B si el video tiene restricción */
+    private class QItem(val url: String?, val q: String?, val title: String, val song: String? = null)
+    /** aviso sobre el video (p. ej. «tiene restricción de edad: se escucha con su portada») */
+    private lateinit var notice: TextView
+    /** aviso a mostrar con este video (nulo = ninguno) */
+    @Volatile private var noticeMsg: String? = null
+    private var queue: List<QItem> = emptyList()
+    private var idx = 0
+    private var job: kotlinx.coroutines.Job? = null
+    /** calidad que elegiste a mano: se mantiene al pasar al siguiente */
+    private var prefMax: Int? = null
+    private lateinit var titleView: TextView
+    /** reintentos seguidos tras un corte de lectura */
+    private var retries = 0
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val local = intent?.data
+        val qs = intent?.getStringArrayListExtra("ytqs")
+        queue = when {
+            !qs.isNullOrEmpty() -> {
+                val ts = intent.getStringArrayListExtra("titles"); val ss = intent.getStringArrayListExtra("songs")
+                qs.mapIndexed { i, q -> QItem(null, q, ts?.getOrNull(i) ?: q, ss?.getOrNull(i)?.ifBlank { null }) }
+            }
+            intent?.getStringExtra("yt") != null || intent?.getStringExtra("ytq") != null ->
+                listOf(QItem(intent.getStringExtra("yt"), intent.getStringExtra("ytq"), intent.getStringExtra("title").orEmpty(), intent.getStringExtra("song")))
+            else -> emptyList()
+        }
+        val yt = if (queue.isNotEmpty()) "" else null   // no nulo = en línea
+        if (local == null && yt == null) { finish(); return }
+        if (local == null) Online.blocked(this)?.let { why -> Toast.makeText(this, why, Toast.LENGTH_LONG).show(); finish(); return }
+        idx = intent.getIntExtra("index", 0).coerceIn(0, maxOf(0, queue.size - 1))
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        val p = ExoPlayer.Builder(this)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        p.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                val decoder = error.errorCode in 4000..4999
+                val net = error.errorCode in 2000..2999
+                if (yt != null && !decoder) {
+                    val pos = p.currentPosition; val dur = p.duration
+                    // a punto de terminar: no vale la pena reintentar, sigue el próximo
+                    if (dur > 0 && pos > dur - 5000) {
+                        if (idx < queue.size - 1) { load(idx + 1); return }
+                        p.seekTo(dur); p.pause(); loading.visibility = View.GONE; return
+                    }
+                    // se cortó la lectura: se retoma sola desde donde iba (hasta 4 veces seguidas)
+                    if (retries++ < 4) { loading.visibility = View.VISIBLE; p.prepare(); p.play(); return }
+                }
+                Toast.makeText(this@VideoActivity, when {
+                    decoder -> "Este teléfono no puede reproducir este video (la calidad es muy alta para él)." + if (yt != null) " Elige otra calidad." else " Bórralo y bájalo en una calidad menor."
+                    net -> "Se cortó la conexión. Revisa tu internet."
+                    yt != null -> "No se pudo reproducir el video."
+                    else -> "No se pudo reproducir: el archivo parece dañado. Bórralo y bájalo de nuevo."
+                }, Toast.LENGTH_LONG).show()
+                if (yt == null || (!decoder && queue.size <= 1)) finish()
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) { loading.visibility = View.GONE; retries = 0 }
+                // terminó: sigue el próximo de la lista
+                if (state == Player.STATE_ENDED && idx < queue.size - 1) load(idx + 1)
+            }
+        })
+        // video vertical (p. ej. un short): la pantalla se pone vertical; si no, horizontal
+        p.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                if (videoSize.width <= 0 || videoSize.height <= 0) return
+                val tall = videoSize.height * videoSize.pixelWidthHeightRatio > videoSize.width * 1.1f
+                requestedOrientation = if (tall) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        })
+        player = p
+        // botones ⏮ ⏭ del reproductor: pasan entre los videos de la lista
+        val many = queue.size > 1
+        val fp = object : androidx.media3.common.ForwardingPlayer(p) {
+            override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon().apply {
+                if (many) { add(Player.COMMAND_SEEK_TO_NEXT); add(Player.COMMAND_SEEK_TO_PREVIOUS); add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM); add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) }
+            }.build()
+            override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+            override fun hasNextMediaItem() = idx < queue.size - 1
+            override fun hasPreviousMediaItem() = idx > 0
+            override fun seekToNext() { if (idx < queue.size - 1) load(idx + 1) }
+            override fun seekToNextMediaItem() = seekToNext()
+            // como en la música: si ya avanzó un poco, vuelve al inicio; si no, al anterior
+            override fun seekToPrevious() { if (currentPosition > 3000 || idx == 0) seekTo(0) else load(idx - 1) }
+            override fun seekToPreviousMediaItem() { if (idx > 0) load(idx - 1) }
+        }
+
+        // ---------- pantalla: video, barra de arriba y «cargando» ----------
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        view = PlayerView(this).apply {
+            setShowNextButton(many); setShowPreviousButton(many)
+            setShowRewindButton(true); setShowFastForwardButton(true)
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            keepScreenOn = true
+            player = fp
+        }
+        root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(28), dp(12), dp(10))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xB0000000.toInt(), 0x00000000))
+        }
+        bar.addView(chip("←  Volver", true, strong = true) { finish() })
+        titleView = TextView(this)
+        bar.addView(titleView.apply {
+            text = intent.getStringExtra("title") ?: local?.lastPathSegment.orEmpty()
+            setTextColor(Color.WHITE); textSize = 16f; maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(8), 0)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        qualityBtn = chip("Calidad", true) { pickQuality() }
+        if (yt != null) {
+            bar.addView(qualityBtn)
+            bar.addView(chip("Descargar", true) {
+                val u = ytUrl ?: return@chip
+                startActivity(Intent(this, ShareActivity::class.java).putExtra(Intent.EXTRA_TEXT, u).putExtra("formats", true))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+        }
+        root.addView(bar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        loading = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            addView(ProgressBar(this@VideoActivity))
+            addView(TextView(this@VideoActivity).apply { text = "Cargando el video…"; setTextColor(0xCCFFFFFF.toInt()); textSize = 14f; setPadding(0, dp(10), 0, 0) })
+        }
+        root.addView(loading, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        notice = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 14f; gravity = Gravity.CENTER
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(0xCC000000.toInt()); setStroke(dp(1), 0x66FFFFFF) }
+            visibility = View.GONE
+        }
+        root.addView(notice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.TOP)
+            .apply { topMargin = dp(96); leftMargin = dp(24); rightMargin = dp(24) })
+        // la barra de arriba aparece y se esconde junto con los controles
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> bar.visibility = v })
+        setContentView(root)
+        WindowInsetsControllerCompat(window, root).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+
+        if (local != null) { p.setMediaItem(MediaItem.fromUri(local)); p.prepare(); p.playWhenReady = true; return }
+        // ---------- en línea ----------
+        load(idx)
+    }
+
+    /** Abre el video [i] de la lista: busca su enlace (si hace falta), sus calidades, y lo pone */
+    private fun load(i: Int) {
+        val p = player ?: return
+        val item = queue.getOrNull(i) ?: return
+        idx = i
+        retries = 0
+        job?.cancel()
+        p.stop(); p.clearMediaItems()
+        opts = emptyList(); info = null; cur = null; ytUrl = item.url
+        titleView.text = item.title + if (queue.size > 1) "  ·  ${i + 1} de ${queue.size}" else ""
+        notice.visibility = View.GONE
+        qualityBtn.text = "Calidad"
+        loading.visibility = View.VISIBLE
+        job = lifecycleScope.launch {
+            suspend fun fetch() = withContext(Dispatchers.IO) {
+                noticeMsg = null
+                fun isRestricted(e: Throwable) = e.javaClass.simpleName.contains("AgeRestricted") ||
+                    e.message.orEmpty().let { m -> m.contains("confirm your age", true) || m.contains("LOGIN_REQUIRED") || m.contains("age-restricted", true) }
+                // sin enlace: el primer video que da YouTube para «artista título»
+                val found = if (item.url != null) emptyList() else YtDownloader.search(item.q!!, "videos").items.filter { it.kind == "song" }.take(3).map { it.url }
+                val first = item.url ?: found.firstOrNull()
+                if (first == null && item.song == null) throw IllegalStateException("No se encontró el video en YouTube")
+                var last: Throwable? = null
+                if (first != null) {
+                    try { val o = YtDownloader.videoOptions(first); ytUrl = first; return@withContext o to YtDownloader.lastInfo }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Throwable) { last = e; android.util.Log.w("JdctVideo", "no se pudo abrir $first", e) }
+                }
+                // tiene restricción de edad (o no está): la canción con su portada (la versión de YouTube Music)
+                val plan = listOfNotNull(item.song) + if (last != null && isRestricted(last) && item.song != null) emptyList() else found.drop(1)
+                for (u in plan.distinct()) {
+                    try {
+                        val o = YtDownloader.videoOptions(u); ytUrl = u
+                        if (u == item.song) noticeMsg = if (last != null && isRestricted(last))
+                            "Este video tiene restricción de edad en YouTube y no se puede ver aquí.\nSe escucha la canción con su portada."
+                            else "El video no está disponible.\nSe escucha la canción con su portada."
+                        return@withContext o to YtDownloader.lastInfo
+                    }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Throwable) { last = e; android.util.Log.w("JdctVideo", "no se pudo abrir $u", e) }
+                }
+                throw last ?: IllegalStateException("No se encontró el video en YouTube")
+            }
+            // un intento más si YouTube falla de pasada
+            var r = runCatching { fetch() }
+            if (r.isFailure && r.exceptionOrNull() !is kotlinx.coroutines.CancellationException && i == idx) {
+                kotlinx.coroutines.delay(1500); r = runCatching { fetch() }
+            }
+            if (i != idx) return@launch
+            val (list, inf) = r.getOrNull() ?: run {
+                val e = r.exceptionOrNull()
+                if (e is kotlinx.coroutines.CancellationException) return@launch
+                android.util.Log.w("JdctVideo", "falló el video ${i + 1}: ${item.title}", e)
+                val name = e?.javaClass?.simpleName.orEmpty()
+                val why = when {
+                    e is org.schabi.newpipe.extractor.exceptions.ReCaptchaException -> "YouTube pidió verificar que no eres un robot"
+                    name.contains("AgeRestricted") -> "tiene restricción de edad"
+                    name.contains("Geographic") -> "no está disponible en tu país"
+                    name.contains("Unavailable") || name.contains("Private") || name.contains("Removed") -> "ya no está disponible en YouTube"
+                    e is java.io.IOException -> "se cortó la conexión"
+                    e is IllegalStateException -> "no se encontró en YouTube"
+                    else -> "YouTube no lo dejó abrir"
+                }
+                loading.visibility = View.GONE
+                if (queue.size <= 1) { Toast.makeText(this@VideoActivity, "No se pudo abrir el video: $why.", Toast.LENGTH_LONG).show(); finish(); return@launch }
+                // con lista: avisa y pasa solo al siguiente
+                val next = i + 1 < queue.size
+                Toast.makeText(this@VideoActivity, "«${item.title}» $why." + if (next) " Pasando al siguiente…" else "", Toast.LENGTH_LONG).show()
+                if (next) { kotlinx.coroutines.delay(1800); if (idx == i) load(i + 1) }
+                return@launch
+            }
+            opts = list.filter { !it.audioOnly }; info = inf
+            noticeMsg?.let { m ->
+                notice.text = m
+                notice.visibility = View.VISIBLE
+                // el aviso se va solo a los 8 segundos (la canción sigue)
+                notice.postDelayed({ if (idx == i) notice.visibility = View.GONE }, 8000)
+            }
+            if (opts.isEmpty() || inf == null) {
+                loading.visibility = View.GONE
+                if (queue.size <= 1) { Toast.makeText(this@VideoActivity, "Este video no se puede ver en este teléfono", Toast.LENGTH_LONG).show(); finish(); return@launch }
+                val next = i + 1 < queue.size
+                Toast.makeText(this@VideoActivity, "«${item.title}» no se puede ver en este teléfono." + if (next) " Pasando al siguiente…" else "", Toast.LENGTH_LONG).show()
+                if (next) { kotlinx.coroutines.delay(1800); if (idx == i) load(i + 1) }
+                return@launch
+            }
+            // la mejor que el teléfono puede ver, sin pasar de 1080p (480p ahorrando datos), o la que elegiste
+            val max = prefMax ?: if (Online.lowQuality(this@VideoActivity)) 480 else 1080
+            play(opts.firstOrNull { height(it) <= max } ?: opts.last(), 0)
+        }
+    }
+
+    private fun height(o: VideoOpt) = Regex("""(\d+)p""").find(o.title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+    /** Un botón de la barra de arriba: fondo oscuro con borde (más claro si [strong]) y efecto al tocar */
+    private fun chip(t: String, boxed: Boolean, strong: Boolean = false, onClick: () -> Unit) = TextView(this).apply {
+        text = t; setTextColor(Color.WHITE); textSize = 15f
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        minHeight = dp(42); minWidth = dp(48)
+        setPadding(dp(16), dp(9), dp(16), dp(9))
+        if (boxed) {
+            val shape = GradientDrawable().apply {
+                cornerRadius = dp(21).toFloat()
+                setColor(if (strong) 0x40FFFFFF else 0x66000000)
+                setStroke(dp(1), if (strong) 0xCCFFFFFF.toInt() else 0x99FFFFFF.toInt())
+            }
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x55FFFFFF), shape, null)
+        }
+        isClickable = true; isFocusable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun pickQuality() {
+        if (opts.isEmpty()) return
+        val labels = opts.map { o -> (if (o === cur) "• " else "") + "${o.title}  ·  ${o.sub}" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Calidad del video").setItems(labels) { _, i ->
+            val p = player ?: return@setItems
+            prefMax = height(opts[i])
+            if (opts[i] !== cur) play(opts[i], p.currentPosition)
+        }.show()
+    }
+
+    /** Pone a sonar una calidad (imagen y sonido van por separado en HD: se juntan al reproducir) */
+    private fun play(o: VideoOpt, at: Long) {
+        val inf = info ?: return
+        val p = player ?: return
+        val (v, a) = YtDownloader.streamsOf(inf, o)
+        if (v == null) { Toast.makeText(this, "Esa calidad ya no está disponible", Toast.LENGTH_SHORT).show(); return }
+        cur = o
+        qualityBtn.text = o.title
+        loading.visibility = View.VISIBLE
+        fun src(url: String): MediaSource {
+            val ua = if (YoutubeParsingHelper.isVisionOsStreamingUrl(url)) YoutubeParsingHelper.getVisionOsUserAgent(null) else YtDownloader.UA
+            val http = DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15_000).setReadTimeoutMs(20_000)
+            return ProgressiveMediaSource.Factory(DataSource.Factory { Chunked(http.createDataSource()) }).createMediaSource(MediaItem.fromUri(Uri.parse(url)))
+        }
+        val media = if (a == null) src(v.content) else MergingMediaSource(true, src(v.content), src(a.content))
+        p.setMediaSource(media, at)
+        p.prepare()
+        p.playWhenReady = true
+    }
+
+    override fun onStop() { super.onStop(); player?.pause() }
+
+    override fun onDestroy() { player?.release(); player = null; super.onDestroy() }
+}
+
+/**
+ * Lee por partes de 4 MB (como el descargador): YouTube corta o frena las lecturas largas de una sola vez.
+ */
+@UnstableApi
+private class Chunked(private val up: DataSource, private val chunk: Long = 4L shl 20) : DataSource {
+    private var spec: DataSpec? = null
+    private var pos = 0L
+    private var end = -1L   // fin (exclusivo); -1 = aún no se sabe
+    private var left = 0L
+
+    override fun addTransferListener(transferListener: TransferListener) = up.addTransferListener(transferListener)
+
+    override fun open(dataSpec: DataSpec): Long {
+        spec = dataSpec
+        pos = dataSpec.position
+        end = if (dataSpec.length != C.LENGTH_UNSET.toLong()) pos + dataSpec.length else -1
+        openPart()
+        return if (end >= 0) end - pos else C.LENGTH_UNSET.toLong()
+    }
+
+    /** false = ya no hay más (YouTube respondió 416: se pidió desde el final del archivo) */
+    private fun openPart(): Boolean {
+        val len = if (end >= 0) minOf(chunk, end - pos) else chunk
+        if (len <= 0) return false
+        val got = try {
+            up.open(spec!!.buildUpon().setPosition(pos).setLength(len).build())
+        } catch (e: androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+            if (e.responseCode == 416 && pos > (spec?.position ?: 0)) { end = pos; return false }
+            throw e
+        }
+        left = if (got != C.LENGTH_UNSET.toLong()) minOf(got, len) else len
+        // el tamaño total, por si no se sabía
+        if (end < 0) up.responseHeaders.entries.firstOrNull { it.key.equals("Content-Range", true) }?.value?.firstOrNull()
+            ?.substringAfter('/')?.toLongOrNull()?.let { end = it }
+        return true
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (end in 0..pos) return C.RESULT_END_OF_INPUT
+        if (left <= 0) { up.close(); if (!openPart()) return C.RESULT_END_OF_INPUT }
+        var r = up.read(buffer, offset, minOf(length.toLong(), left).toInt())
+        if (r == C.RESULT_END_OF_INPUT) {
+            // terminó esta parte antes de lo pedido: sin final conocido es el final del archivo
+            if (end < 0 || pos >= end) return C.RESULT_END_OF_INPUT
+            up.close(); if (!openPart()) return C.RESULT_END_OF_INPUT
+            r = up.read(buffer, offset, minOf(length.toLong(), left).toInt())
+            if (r == C.RESULT_END_OF_INPUT) return r
+        }
+        pos += r; left -= r
+        return r
+    }
+
+    override fun getUri(): Uri? = up.uri
+    override fun getResponseHeaders(): Map<String, List<String>> = up.responseHeaders
+    override fun close() = up.close()
+}

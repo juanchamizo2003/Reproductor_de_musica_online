@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícono de un solo color (Android 13+ «íconos temáticos»: el teléfono lo pinta con su color) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group android:scaleX="0.8" android:scaleY="0.8" android:pivotX="512" android:pivotY="512" android:translateX="-25">
+        <path android:pathData="M502,225 L285,225 L285,799 L502,799 A287,287 0,0 0,502 225 Z"
+            android:strokeColor="#FFFFFFFF" android:strokeWidth="70" android:strokeLineJoin="round" />
+        <path android:pathData="M500,378 L500,598 M500,372 Q610,388 598,488"
+            android:strokeColor="#FFFFFFFF" android:strokeWidth="38" android:strokeLineCap="round" />
+        <group android:rotation="-22" android:pivotX="445" android:pivotY="644">
+            <path android:pathData="M357,644a88,64 0,1 0,176 0a88,64 0,1 0,-176 0z" android:fillColor="#FFFFFFFF" />
+        </group>
+    </group>
+</vector>

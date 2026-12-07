@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Música</string>
+    <string name="widget_large">Música · Grande con accesos</string>
+    <string name="widget_wide">Música · Ancho</string>
+    <string name="widget_small">Música · Cuadrado</string>
+    <string name="widget_lyrics">Música · Portada grande y letra</string>
+    <string name="w_default_title">Música</string>
+    <string name="w_default_artist">Toca play para empezar</string>
+</resources>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Letras que se comparten (archivos .lrc temporales) -->
+    <cache-path name="share" path="share/" />
+</paths>

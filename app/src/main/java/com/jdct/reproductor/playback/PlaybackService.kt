@@ -1,0 +1,492 @@
+package com.jdct.reproductor.playback
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import com.jdct.reproductor.MainActivity
+import com.jdct.reproductor.R
+import com.jdct.reproductor.data.Library
+import com.jdct.reproductor.data.Store
+import com.jdct.reproductor.data.withOverride
+import com.jdct.reproductor.widget.Widgets
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+@OptIn(UnstableApi::class)
+class PlaybackService : MediaSessionService() {
+
+    companion object {
+        const val ACT_FAV = "jdct.FAV"
+        const val ACT_REPEAT = "jdct.REPEAT"
+        private val CMD_FAV = SessionCommand(ACT_FAV, Bundle.EMPTY)
+        private val CMD_REPEAT = SessionCommand(ACT_REPEAT, Bundle.EMPTY)
+        private val HEADSETS = setOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_USB_HEADSET, 26, /* TYPE_BLE_HEADSET */
+        )
+    }
+
+    private var session: MediaSession? = null
+    private lateinit var exo: ExoPlayer
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val fx = AudioFx()
+    private var screenRcv: BroadcastReceiver? = null
+    private var devCb: AudioDeviceCallback? = null
+    private var lastSave = 0L
+    private var lastPos = 0L
+    /** Segundo reproductor para mezclar: la siguiente canción empieza mientras la otra termina */
+    private var aux: ExoPlayer? = null
+    private fun stopAux() { aux?.let { runCatching { it.release() } }; aux = null }
+    private var lastPfx: com.jdct.reproductor.data.Pfx? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        Store.init(this)
+        val st = Store.settings.value
+        // El analizador de ritmo escucha el audio que ya decodifica el reproductor (no usa el micrófono).
+        val renderers = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink =
+                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf<androidx.media3.common.audio.AudioProcessor>(androidx.media3.exoplayer.audio.TeeAudioProcessor(BeatSink())))
+                    .build()
+        }
+        val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+        var mix = st.mixOthers
+        exo = ExoPlayer.Builder(this, renderers)
+            // Con «seguir sonando» la app no cede el audio: sigue en llamadas y con otras apps abiertas
+            .setAudioAttributes(attrs, !st.mixOthers)
+            .setHandleAudioBecomingNoisy(st.hpPause)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(OnlineSource.factory(this)))
+            .build()
+        exo.repeatMode = Store.loadRepeat().takeIf { it in 0..2 } ?: Player.REPEAT_MODE_ALL
+        exo.setPlaybackSpeed(st.speed)
+
+        // "Anterior" siempre va a la canción anterior (no reinicia la actual).
+        val player = object : ForwardingPlayer(exo) {
+            private val always = intArrayOf(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon().addAll(*always).build()
+            override fun isCommandAvailable(command: Int) = command in always || super.isCommandAvailable(command)
+            override fun seekToPrevious() = seekToPreviousMediaItem()
+            override fun seekToPreviousMediaItem() {
+                goingBack = true   // si la anterior es en línea y no hay internet, se sigue hacia atrás
+                if (hasPreviousMediaItem()) super.seekToPreviousMediaItem()
+                else if (mediaItemCount > 0) seekTo(currentTimeline.getLastWindowIndex(shuffleModeEnabled).coerceAtLeast(0), 0)
+            }
+            override fun seekToNext() = seekToNextMediaItem()
+            override fun seekToNextMediaItem() {
+                goingBack = false
+                if (hasNextMediaItem()) super.seekToNextMediaItem()
+                else if (mediaItemCount > 0) seekTo(currentTimeline.getFirstWindowIndex(shuffleModeEnabled).coerceAtLeast(0), 0)
+            }
+        }
+
+        val open = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).putExtra("open", "player").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        session = MediaSession.Builder(this, player)
+            .setSessionActivity(open)
+            .setCallback(Callback())
+            .setBitmapLoader(ArtBitmapLoader(this))
+            .build()
+        setMediaNotificationProvider(NotifProvider(this).also { it.setSmallIcon(R.drawable.ic_notif) })
+
+        exo.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                playCounted = false
+                // hacia dónde se movió el usuario: lo usa el salto de las canciones en línea sin internet
+                val ix = exo.currentMediaItemIndex; val tl = exo.currentTimeline
+                val wasPrev = lastIx >= 0 && !tl.isEmpty && lastIx < tl.windowCount && ix == tl.getPreviousWindowIndex(lastIx, Player.REPEAT_MODE_ALL, exo.shuffleModeEnabled)
+                skipBack = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && (goingBack || wasPrev); goingBack = false; lastIx = ix
+                val a = aux
+                if (a != null) {
+                    // la mezcla terminó: el reproductor principal sigue desde donde iba el segundo
+                    if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) runCatching { exo.seekTo(a.currentPosition) }
+                    stopAux()
+                } else if (Store.settings.value.resumeLong) {
+                    val id = mediaItem?.mediaId?.toLongOrNull()
+                    val dur = id?.let { com.jdct.reproductor.data.Library.byId(it)?.durationMs } ?: 0L
+                    if (id != null && dur >= 10 * 60_000L) {
+                        val saved = com.jdct.reproductor.data.Positions.get(this@PlaybackService, id)
+                        if (saved in 30_000..(dur - 30_000)) runCatching { exo.seekTo(saved) }
+                    }
+                }
+                // sin internet (y sin espacio temporal) una en línea no puede sonar: se pasa a la siguiente del teléfono
+                val mid = mediaItem?.mediaId?.toLongOrNull()
+                if (mid != null && exo.playWhenReady && com.jdct.reproductor.data.Online.isOnline(mid) && com.jdct.reproductor.data.Online.cacheMb == 0) {
+                    com.jdct.reproductor.data.Online.blocked(this@PlaybackService)?.let { why -> skipOnline(why); return }
+                }
+                mediaItem?.mediaId?.toLongOrNull()?.let { Store.addRecent(it) }
+                val sl = Sleep.state.value
+                if (sl.endOfSong && (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)) {
+                    exo.pause(); Sleep.off()
+                }
+                saveState(); refreshLayout(); pushWidget()
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { if (!isPlaying) stopAux(); saveState(); pushWidget() }
+            override fun onRepeatModeChanged(repeatMode: Int) { Store.saveRepeat(repeatMode); refreshLayout() }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) = onlineError()
+            override fun onAudioSessionIdChanged(audioSessionId: Int) = fx.attach(audioSessionId, Store.settings.value)
+        })
+        fx.attach(exo.audioSessionId, st)
+
+        scope.launch {
+            Store.settings.collect { s ->
+                fx.apply(s)
+                exo.setHandleAudioBecomingNoisy(s.hpPause)
+                if (s.mixOthers != mix) { mix = s.mixOthers; exo.setAudioAttributes(attrs, !mix); if (mix && exo.isPlaying) takeFocus() else if (!mix) dropFocus() }
+                if (exo.playbackParameters.speed != s.speed) exo.setPlaybackSpeed(s.speed)
+                // el widget usa los colores del diseño
+                if (s.pfx != lastPfx) { val first = lastPfx == null; lastPfx = s.pfx; if (!first) pushWidget() }
+            }
+        }
+        scope.launch { Store.favorites.drop(1).collect { refreshLayout(); pushWidget() } }
+        scope.launch { while (isActive) { tick(); delay(120) } }
+        registerScreenOff()
+        registerHeadphones()
+        exo.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying && Store.settings.value.mixOthers) takeFocus() }
+        })
+    }
+
+    /** Sin internet: salta a la siguiente canción del teléfono de la cola (da la vuelta si se repite toda).
+     *  Si no hay ninguna, pausa y avisa. Devuelve true si encontró una. */
+    private var skipToastAt = 0L
+    /** el usuario tocó «anterior» (se marca antes de moverse) */
+    @Volatile private var goingBack = false
+    /** la canción actual se alcanzó yendo hacia atrás */
+    private var skipBack = false
+    /** índice de la canción anterior (para saber si se fue hacia atrás) */
+    private var lastIx = -1
+    private fun skipOnline(why: String): Boolean {
+        // sigue el orden real (aleatorio si está activado), no el de la lista.
+        // Si se llegó con «anterior», sigue hacia atrás: si no, «anterior» rebotaría a la misma canción.
+        val tl = exo.currentTimeline; val cur = exo.currentMediaItemIndex
+        val rep = if (exo.repeatMode == Player.REPEAT_MODE_ALL) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        fun walk(back: Boolean): List<Int> {
+            val out = mutableListOf<Int>()
+            if (tl.isEmpty) return out
+            fun step(i: Int) = if (back) tl.getPreviousWindowIndex(i, rep, exo.shuffleModeEnabled) else tl.getNextWindowIndex(i, rep, exo.shuffleModeEnabled)
+            var i = step(cur)
+            while (i != androidx.media3.common.C.INDEX_UNSET && i != cur && out.size < tl.windowCount) { out.add(i); i = step(i) }
+            return out
+        }
+        val back = skipBack
+        val order = if (back) walk(true) + walk(false) else walk(false)
+        val next = order.firstOrNull { i -> exo.getMediaItemAt(i).mediaId.toLongOrNull()?.let { !com.jdct.reproductor.data.Online.isOnline(it) } == true }
+        val now = System.currentTimeMillis()
+        if (next == null) {
+            exo.pause()
+            android.widget.Toast.makeText(this, why, android.widget.Toast.LENGTH_LONG).show()
+            return false
+        }
+        if (now - skipToastAt > 8000) {
+            skipToastAt = now
+            android.widget.Toast.makeText(this, "Sin internet: se saltan las canciones en línea", android.widget.Toast.LENGTH_SHORT).show()
+        }
+        exo.seekTo(next, 0); exo.prepare(); exo.play()
+        return true
+    }
+
+    /** Una canción en línea falló: se pide otra dirección una vez; si vuelve a fallar se salta a la siguiente */
+    private var retriedId: String? = null
+    private fun onlineError() {
+        val item = exo.currentMediaItem ?: return
+        val id = item.mediaId.toLongOrNull() ?: return
+        if (!com.jdct.reproductor.data.Online.isOnline(id)) return
+        val vid = item.localConfiguration?.uri?.lastPathSegment ?: return
+        OnlineSource.forget(vid)
+        val pos = exo.currentPosition
+        // sin internet o «solo con Wi-Fi»: no tiene caso seguir intentando
+        com.jdct.reproductor.data.Online.blocked(this)?.let { why ->
+            retriedId = null
+            if (!skipOnline(why)) { exo.prepare(); exo.seekTo(pos); exo.pause() }
+            return
+        }
+        if (retriedId != item.mediaId) {
+            retriedId = item.mediaId
+            exo.prepare(); exo.seekTo(pos); exo.play()
+        } else {
+            retriedId = null
+            android.widget.Toast.makeText(this, "No se pudo escuchar en línea. Revisa tu conexión.", android.widget.Toast.LENGTH_SHORT).show()
+            if (exo.hasNextMediaItem()) { exo.seekToNextMediaItem(); exo.prepare(); exo.play() }
+        }
+    }
+
+    // «Seguir sonando»: la app maneja el audio ella misma; si entra una llamada u otro audio, la música baja el volumen
+    private var duck = 1f
+    private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { ch ->
+        duck = if (ch == android.media.AudioManager.AUDIOFOCUS_GAIN) 1f else 0.2f
+    }
+    private val focusReq by lazy {
+        android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setWillPauseWhenDucked(false).setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener(focusListener).build()
+    }
+    private fun takeFocus() {
+        val am = getSystemService(android.media.AudioManager::class.java) ?: return
+        if (am.requestAudioFocus(focusReq) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) duck = 1f
+    }
+    private fun dropFocus() {
+        getSystemService(android.media.AudioManager::class.java)?.abandonAudioFocusRequest(focusReq); duck = 1f
+    }
+
+    /** Transición suave, temporizador y guardado periódico de la posición. */
+    private var playCounted = false
+    private fun tick() {
+        val s = Store.settings.value
+        if (!playCounted && exo.isPlaying) {
+            val dur = exo.duration
+            if (dur > 0 && exo.currentPosition >= minOf(30_000L, dur / 2)) {
+                playCounted = true
+                exo.currentMediaItem?.mediaId?.toLongOrNull()?.let { Store.addPlay(it) }
+            }
+        }
+        // temporizador: en los últimos 30 s la música baja poco a poco
+        val sl0 = Sleep.state.value
+        val sleepK = if (sl0.atMs > 0) ((sl0.atMs - System.currentTimeMillis()) / 30000f).coerceIn(0.05f, 1f) else 1f
+        val k = duck * sleepK
+        if (s.xfade && exo.isPlaying) {
+            val d = exo.duration
+            val p = exo.currentPosition
+            val xs = s.xfadeSec * 1000L
+            val nextIdx = exo.nextMediaItemIndex
+            if (aux == null && d > 0 && d - p in 200..xs && nextIdx != C.INDEX_UNSET && exo.repeatMode != Player.REPEAT_MODE_ONE)
+                aux = runCatching {
+                    ExoPlayer.Builder(this).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(OnlineSource.factory(this@PlaybackService))).build().apply {
+                        setMediaItem(exo.getMediaItemAt(nextIdx)); volume = 0f; setPlaybackSpeed(s.speed); prepare(); play()
+                    }
+                }.getOrNull()
+            val f = if (d > 0) ((d - p).toFloat() / xs).coerceIn(0f, 1f) else 1f
+            val a = aux
+            if (a != null) { exo.volume = f * k; a.volume = (1 - f) * k }
+            else exo.volume = (if (nextIdx == C.INDEX_UNSET) f else 1f) * k
+        } else {
+            if (aux != null) stopAux()
+            if (exo.volume != k) exo.volume = k
+        }
+        // audios largos: recordar dónde quedó
+        val now = System.currentTimeMillis()
+        if (s.resumeLong && exo.isPlaying && now - lastPos > 5000) {
+            lastPos = now
+            val id = exo.currentMediaItem?.mediaId?.toLongOrNull()
+            val d = exo.duration
+            if (id != null && d >= 10 * 60_000L) {
+                val p = exo.currentPosition
+                if (p > 30_000 && d - p > 30_000) com.jdct.reproductor.data.Positions.put(this, id, p) else com.jdct.reproductor.data.Positions.remove(this, id)
+            }
+        }
+
+        val sl = Sleep.state.value
+        if (sl.atMs > 0 && System.currentTimeMillis() >= sl.atMs) { exo.pause(); Sleep.off() }
+
+        if (exo.isPlaying && System.currentTimeMillis() - lastSave > 5000) saveState()
+        widgetLine()
+    }
+
+    // widget con letra: la línea que suena (solo si ese widget está puesto y la letra tiene tiempos)
+    private var wlId = -1L
+    private var wlVer = -1
+    private var wlLyr: com.jdct.reproductor.data.Lyrics? = null
+    private var wlAt = 0L
+    private fun widgetLine() {
+        val now = System.currentTimeMillis()
+        if (now - wlAt < 400) return
+        wlAt = now
+        if (!Widgets.hasLyricsWidget(this)) return
+        val id = exo.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val ver = com.jdct.reproductor.data.LyricsRepo.version.value
+        if (id != wlId || ver != wlVer) { wlId = id; wlVer = ver; wlLyr = runCatching { com.jdct.reproductor.data.LyricsRepo.load(id) }.getOrNull() }
+        val l = wlLyr
+        val line = if (l == null || !l.synced) null else {
+            val p = exo.currentPosition
+            l.lines.lastOrNull { it.ms <= p }?.text?.let { com.jdct.reproductor.data.splitVoice(it).second }?.takeIf { it.isNotBlank() }
+        }
+        Widgets.pushLine(this, line)
+    }
+
+    private fun saveState() {
+        lastSave = System.currentTimeMillis()
+        val ids = List(exo.mediaItemCount) { exo.getMediaItemAt(it).mediaId.toLongOrNull() ?: -1L }
+        Store.savePlayer(ids, exo.currentMediaItemIndex, exo.currentPosition)
+    }
+
+    private fun pushWidget() {
+        val id = exo.currentMediaItem?.mediaId?.toLongOrNull()
+        val song = id?.let { Library.byId(it) }?.let { it.withOverride(Store.overrides.value[it.id]) }
+        Widgets.push(applicationContext, Widgets.Snap(id, song?.title, song?.artist, exo.isPlaying))
+    }
+
+    private fun layout(): ImmutableList<CommandButton> {
+        val id = exo.currentMediaItem?.mediaId?.toLongOrNull()
+        val fav = id != null && id in Store.favorites.value
+        val rep = when (exo.repeatMode) {
+            Player.REPEAT_MODE_ONE -> R.drawable.ic_repeat_one
+            Player.REPEAT_MODE_ALL -> R.drawable.ic_repeat
+            else -> R.drawable.ic_repeat_off
+        }
+        return ImmutableList.of(
+            CommandButton.Builder().setDisplayName("Repetir").setIconResId(rep).setSessionCommand(CMD_REPEAT).build(),
+            CommandButton.Builder().setDisplayName(if (fav) "Quitar de favoritas" else "Favorita")
+                .setIconResId(if (fav) R.drawable.ic_heart else R.drawable.ic_heart_border).setSessionCommand(CMD_FAV).build(),
+        )
+    }
+
+    private fun refreshLayout() { session?.setCustomLayout(layout()) }
+
+    private fun registerScreenOff() {
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                val s = Store.settings.value
+                if (!s.bgPlay) { exo.pause(); return }
+                // reproductor encima de la pantalla de bloqueo (necesita «mostrar sobre otras apps» si la app está cerrada)
+                if (s.lockPlayer && exo.isPlaying && android.provider.Settings.canDrawOverlays(c)) runCatching {
+                    startActivity(Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("lock", true))
+                }
+            }
+        }
+        ContextCompat.registerReceiver(this, r, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+        screenRcv = r
+    }
+
+    private fun registerHeadphones() {
+        val am = getSystemService(AudioManager::class.java) ?: return
+        var ready = false
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (!ready) { ready = true; return } // la primera llamada trae los que ya estaban conectados
+                if (Store.settings.value.hpResume && addedDevices.any { it.isSink && it.type in HEADSETS } &&
+                    exo.mediaItemCount > 0 && !exo.isPlaying
+                ) exo.play()
+            }
+        }
+        am.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
+        devCb = cb
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val p = session?.player
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
+    }
+
+    override fun onDestroy() {
+        runCatching { dropFocus() }; stopAux()
+        saveState()
+        scope.cancel()
+        screenRcv?.let { runCatching { unregisterReceiver(it) } }
+        devCb?.let { cb -> runCatching { getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(cb) } }
+        fx.release()
+        session?.run { player.release(); release() }
+        session = null
+        Widgets.push(applicationContext, Widgets.last.copy(playing = false))
+        super.onDestroy()
+    }
+
+    private inner class Callback : MediaSession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(CMD_FAV).add(CMD_REPEAT).build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(cmds)
+                .setCustomLayout(layout())
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                ACT_FAV -> exo.currentMediaItem?.mediaId?.toLongOrNull()?.let { Store.toggleFav(it) }
+                ACT_REPEAT -> exo.repeatMode = when (exo.repeatMode) {
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_OFF
+                    else -> Player.REPEAT_MODE_ALL
+                }
+            }
+            refreshLayout()
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
+        ): ListenableFuture<MutableList<MediaItem>> =
+            Futures.immediateFuture(mediaItems.mapNotNull { Items.resolve(it.mediaId) }.toMutableList())
+
+        /** Al tocar play en el widget o en los audífonos con la app cerrada, sigue donde quedó. */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val f = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            scope.launch {
+                if (!Library.loaded.value) Library.scan(this@PlaybackService)
+                val (ids, idx, pos) = Store.loadPlayer()
+                val items = ids.mapNotNull { Items.resolve(it.toString()) }
+                if (items.isEmpty()) f.setException(IllegalStateException("No hay nada para reanudar"))
+                else f.set(MediaSession.MediaItemsWithStartPosition(items, idx.coerceIn(0, items.size - 1), pos))
+            }
+            return f
+        }
+    }
+}
+
+/**
+ * Botones de la notificación y del control flotante: ♡ · ⏮ · ⏯ · ⏭ · 🔁. Anterior, pausa y siguiente van
+ * siempre al centro y en la vista compacta (HyperOS y otros muestran esos tres en su reproductor flotante).
+ */
+private class NotifProvider(ctx: android.content.Context) : DefaultMediaNotificationProvider(ctx) {
+    override fun getMediaButtons(
+        session: androidx.media3.session.MediaSession, playerCommands: Player.Commands,
+        customLayout: com.google.common.collect.ImmutableList<CommandButton>, showPauseButton: Boolean,
+    ): com.google.common.collect.ImmutableList<CommandButton> {
+        fun std(cmd: Int, icon: Int, name: String, slot: Int) = CommandButton.Builder().setPlayerCommand(cmd).setIconResId(icon).setDisplayName(name)
+            .setEnabled(true).setExtras(Bundle().apply { putInt(COMMAND_KEY_COMPACT_VIEW_INDEX, slot) }).build()
+        val b = com.google.common.collect.ImmutableList.builder<CommandButton>()
+        customLayout.getOrNull(1)?.let { b.add(it) }   // favorita
+        b.add(std(Player.COMMAND_SEEK_TO_PREVIOUS, androidx.media3.session.R.drawable.media3_icon_previous, "Anterior", 0))
+        b.add(std(Player.COMMAND_PLAY_PAUSE, if (showPauseButton) androidx.media3.session.R.drawable.media3_icon_pause else androidx.media3.session.R.drawable.media3_icon_play,
+            if (showPauseButton) "Pausar" else "Reproducir", 1))
+        b.add(std(Player.COMMAND_SEEK_TO_NEXT, androidx.media3.session.R.drawable.media3_icon_next, "Siguiente", 2))
+        customLayout.getOrNull(0)?.let { b.add(it) }   // repetir
+        return b.build()
+    }
+}
