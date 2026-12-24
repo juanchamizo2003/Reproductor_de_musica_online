@@ -913,6 +913,12 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             kotlinx.coroutines.flow.merge(Store.olib, Store.favorites, androidx.compose.runtime.snapshotFlow { com.jdct.reproductor.data.Online.reachable to com.jdct.reproductor.data.Extras.autoSave })
                 .debounce(25_000).collect { saveOffline() }
         }
+        // con Wi-Fi: las portadas en línea que quedaron chicas se vuelven a bajar en buena calidad (una sola vez)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            delay(15_000)
+            val n = runCatching { com.jdct.reproductor.data.Online.upgradeCovers(ctx) }.getOrDefault(0)
+            if (n > 0) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Store.bumpArt() }
+        }
         // ¿hay una versión nueva en GitHub? (una vez al día, sin molestar al abrir)
         viewModelScope.launch {
             delay(6000)

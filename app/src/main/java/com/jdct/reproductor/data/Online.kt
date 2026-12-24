@@ -196,29 +196,83 @@ object Online {
     fun urlOfVideo(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
     fun item(id: Long): YtItem? = synchronized(meta) { meta[id] }?.let { m -> YtItem(m.url, m.song.title, m.song.artist, m.song.durationMs / 1000, m.thumb, album = m.song.album.takeIf { it != "En línea" }) }
 
-    /** Con ahorro de datos: la misma imagen en tamaño chico (unas 10 veces menos peso) */
-    private fun lighter(u: String): String = when {
-        u.contains("ytimg.com") -> u.replace(Regex("""(maxresdefault|sddefault|hq720|hqdefault)"""), "mqdefault")
-        Regex("""=w\d+-h\d+""").containsMatchIn(u) -> u.replace(Regex("""=w\d+-h\d+"""), "=w300-h300")
-        else -> u
+    /**
+     * La misma portada en grande, de mejor a peor; la original va al final por si las grandes no existen.
+     * YouTube Music: la del álbum en 720 px. Video: maxresdefault (1280×720) o hq720, sin franjas negras.
+     * Va siempre en buena calidad (también con ahorro de datos): es una sola imagen de unos 60 KB por canción.
+     */
+    private fun bigger(u: String, url: String): List<String> {
+        val l = ArrayList<String>()
+        val sized = Regex("""=w\d+-h\d+"""); val side = Regex("""=s\d+(-|$)""")
+        if (sized.containsMatchIn(u) || side.containsMatchIn(u)) l += u.replace(sized, "=w720-h720").replace(side, "=s720$1")
+        if (u.contains("ytimg.com")) {
+            val vid = Regex("""/vi(?:_webp)?/([\w-]{11})/""").find(u)?.groupValues?.get(1) ?: videoId(url).takeIf { it.length == 11 }
+            if (vid != null) { l += "https://i.ytimg.com/vi/$vid/maxresdefault.jpg"; l += "https://i.ytimg.com/vi/$vid/hq720.jpg" }
+        }
+        l += u
+        return l.distinct()
     }
 
-    /** Portada: la miniatura del video, recortada al centro y guardada (así se ve aunque no haya internet) */
+    private fun fetch(u: String): Bitmap? = runCatching {
+        val c = URL(u).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        try { if (c.responseCode != 200) null else c.inputStream.use { BitmapFactory.decodeStream(it) } } finally { c.disconnect() }
+    }.getOrNull()
+
+    /** Quita las franjas negras de arriba y abajo (miniaturas 4:3 de videos anchos) */
+    private fun trimBars(b: Bitmap): Bitmap {
+        fun dark(y: Int): Boolean {
+            var sum = 0L; val step = maxOf(1, b.width / 40); var n = 0
+            var x = 0
+            while (x < b.width) { val p = b.getPixel(x, y); sum += ((p shr 16) and 255) + ((p shr 8) and 255) + (p and 255); n++; x += step }
+            return sum / (3L * n) < 18
+        }
+        var top = 0; while (top < b.height / 3 && dark(top)) top++
+        var bot = b.height - 1; while (bot > b.height * 2 / 3 && dark(bot)) bot--
+        val h = bot - top + 1
+        return if ((top > 2 || bot < b.height - 3) && h >= b.height / 2) Bitmap.createBitmap(b, 0, top, b.width, h) else b
+    }
+
+    /** Portada: la imagen más grande que haya, recortada al centro y guardada (así se ve aunque no haya internet) */
     fun cover(id: Long, out: File): Boolean {
-        val u = synchronized(meta) { meta[id]?.thumb }?.let { u -> val c = appCtx; if (c != null && lowQuality(c)) lighter(u) else u } ?: return false
+        val m = synchronized(meta) { meta[id] } ?: return false
+        val thumb = m.thumb ?: return false
         return runCatching {
-            val c = URL(u).openConnection() as HttpURLConnection
-            c.connectTimeout = 10_000; c.readTimeout = 15_000
-            val raw = c.inputStream.use { BitmapFactory.decodeStream(it) } ?: return false
-            c.disconnect()
+            val raw = bigger(thumb, m.url).firstNotNullOfOrNull { u -> fetch(u)?.takeIf { it.width >= 200 || u == thumb } }?.let { trimBars(it) } ?: return false
             val side = minOf(raw.width, raw.height)
             val sq = Bitmap.createBitmap(raw, (raw.width - side) / 2, (raw.height - side) / 2, side, side)
-            val b = if (side > 600) Bitmap.createScaledBitmap(sq, 600, 600, true) else sq
+            val b = if (side > 720) Bitmap.createScaledBitmap(sq, 720, 720, true) else sq
             out.parentFile?.mkdirs()
             // se escribe aparte y luego se cambia el nombre: nunca se lee a medio escribir
             val tmp = File(out.parentFile, out.name + ".tmp")
             FileOutputStream(tmp).use { b.compress(Bitmap.CompressFormat.JPEG, 88, it) }
             tmp.renameTo(out)
         }.getOrDefault(false)
+    }
+
+    /**
+     * Las portadas guardadas en tamaño chico (antes, con ahorro de datos o de miniaturas pequeñas) se vuelven a bajar grandes.
+     * Solo con Wi-Fi; queda hecho para siempre cuando termina. Las que eligió el usuario miden 600 px y no se tocan.
+     */
+    fun upgradeCovers(ctx: Context): Int {
+        if (!::prefs.isInitialized || prefs.getBoolean("coversUp1", false) || net(ctx) != "wifi") return 0
+        val ids = synchronized(meta) { meta.keys.toList() }
+        var n = 0
+        for (id in ids) {
+            if (net(ctx) != "wifi") return n
+            val f = Store.coverFile(id)
+            if (!f.exists()) continue
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, o)
+            if (o.outWidth !in 1 until 400) continue
+            val nf = File(f.parentFile, "$id.up.jpg")
+            if (cover(id, nf)) {
+                val o2 = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(nf.absolutePath, o2)
+                if (o2.outWidth > o.outWidth && nf.renameTo(f)) n++ else nf.delete()
+            }
+        }
+        prefs.edit().putBoolean("coversUp1", true).apply()
+        return n
     }
 }
