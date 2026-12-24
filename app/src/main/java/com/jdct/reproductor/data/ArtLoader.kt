@@ -36,7 +36,12 @@ object ArtLoader {
 
     private fun loadRaw(ctx: Context, id: Long, size: Int): Bitmap? {
         val f = Store.coverFile(id)
-        if (f.exists()) return decodeFile(f, size)
+        if (f.exists()) {
+            // en línea y guardada chica (versiones anteriores): se baja grande antes de mostrarla
+            // (solo cuando se muestra grande: en las filas chicas no se nota y haría lenta la lista)
+            if (size >= 300 && Online.isOnline(id)) Online.fixSmallCover(ctx, id)
+            return decodeFile(f, size)
+        }
         if (Online.isOnline(id)) return synchronized(Online) {
             // varias pantallas la piden a la vez: se baja una sola vez
             if (f.exists() || Online.cover(id, f)) decodeFile(f, size) else null

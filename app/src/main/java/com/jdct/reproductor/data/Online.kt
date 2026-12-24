@@ -260,19 +260,34 @@ object Online {
         var n = 0
         for (id in ids) {
             if (net(ctx) != "wifi") return n
-            val f = Store.coverFile(id)
-            if (!f.exists()) continue
-            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(f.absolutePath, o)
-            if (o.outWidth !in 1 until 400) continue
-            val nf = File(f.parentFile, "$id.up.jpg")
-            if (cover(id, nf)) {
-                val o2 = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(nf.absolutePath, o2)
-                if (o2.outWidth > o.outWidth && nf.renameTo(f)) n++ else nf.delete()
-            }
+            if (upgradeOne(id)) n++
         }
         prefs.edit().putBoolean("coversUp1", true).apply()
         return n
+    }
+
+    private fun side(f: File): Int {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, o)
+        return o.outWidth
+    }
+
+    /** Si la portada guardada mide menos de 400 px, la baja otra vez en grande. true = se cambió */
+    private fun upgradeOne(id: Long): Boolean = synchronized(this) {
+        val f = Store.coverFile(id)
+        if (!f.exists()) return false
+        val old = side(f)
+        if (old !in 1 until 400) return false
+        val nf = File(f.parentFile, "$id.up.jpg")
+        val ok = cover(id, nf) && side(nf) > old && nf.renameTo(f)
+        if (!ok) nf.delete()
+        ok
+    }
+
+    private val retried = java.util.Collections.synchronizedSet(HashSet<Long>())
+    /** La portada que se va a mostrar ahora: si quedó chica, se arregla en el momento sin esperar a las demás (con Wi-Fi, una vez por sesión) */
+    fun fixSmallCover(ctx: Context, id: Long) {
+        if (!isOnline(id) || net(ctx) != "wifi" || !retried.add(id)) return
+        runCatching { upgradeOne(id) }
     }
 }
