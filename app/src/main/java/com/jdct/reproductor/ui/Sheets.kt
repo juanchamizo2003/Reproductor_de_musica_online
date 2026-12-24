@@ -85,6 +85,8 @@ import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Subject
 import androidx.compose.material.icons.rounded.Timer
@@ -176,6 +178,10 @@ fun SheetHost(vm: MainVM, d: Data, sheet: Sheet) {
                 is Sheet.SongColors -> SongColorsSheet(vm, d, sheet.id)
                 is Sheet.DesignMenu -> DesignMenuSheet(vm, d, sheet.id)
                 is Sheet.DesignQR -> DesignQRSheet(vm, d, sheet.id)
+                is Sheet.SongShare -> SongShareSheet(vm, d, sheet.id)
+                Sheet.Alarm -> AlarmSheet(vm)
+                Sheet.Year -> YearSheet(vm, d)
+                Sheet.Update -> UpdateSheet(vm)
                 Sheet.LyrShareList -> LyrShareListSheet(vm, d)
                 Sheet.LyrRecv -> LyrRecvSheet(vm)
                 is Sheet.LyrAssign -> LyrAssignSheet(vm, d, sheet.raw, sheet.ids)
@@ -231,6 +237,19 @@ private fun SongMenu(vm: MainVM, d: Data, id: Long, fromPlayer: Boolean) {
     MenuItem(if (fav) Icons.Rounded.Star else Icons.Rounded.StarBorder, if (fav) "Quitar de favoritas" else "Agregar a favoritas") {
         Store.toggleFav(id); vm.sheet = null; vm.toast(if (fav) "Quitada de favoritas" else "Agregada a favoritas")
     }
+    // tus gustos: no vuelve a salir en la radio ni en «Para ti» (y si está sonando, pasa a la siguiente)
+    val T = com.jdct.reproductor.data.Taste
+    val no = T.isNo(s.title, s.artist)
+    MenuItem(if (no) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt, if (no) "Quitar «No me interesa»" else "No me interesa",
+        if (no) "Puede volver a salir en la radio" else "No te la pondremos en la radio ni en «Para ti»") {
+        vm.sheet = null
+        if (no) { T.undoNotInterested(s.title, s.artist); vm.toast("Listo: puede volver a salir en la radio") }
+        else {
+            T.rememberName(s.artist); T.notInterested(s.title, s.artist)
+            if (vm.curId == id) vm.next()
+            vm.toast("No te la pondremos en la radio", "Deshacer") { T.undoNotInterested(s.title, s.artist) }
+        }
+    }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // el videoclip de esta canción: se busca en YouTube por artista y título (el enlace de la canción
     // suele ser la versión de solo audio de YouTube Music, que muestra únicamente la portada)
@@ -283,6 +302,7 @@ private fun SongMenu(vm: MainVM, d: Data, id: Long, fromPlayer: Boolean) {
         if (!com.jdct.reproductor.data.ShareSong.send(ctx, listOf(s))) vm.toast("No se pudo abrir para compartir")
     }
     MenuItem(Icons.Rounded.Image, "Compartir como imagen", "Para estados de WhatsApp o historias") { vm.sheet = null; vm.shareImage(id) }
+    MenuItem(Icons.Rounded.QrCode2, "Compartir enlace o código QR", "La otra persona la escucha al instante, sin descargarla") { vm.sheet = Sheet.SongShare(id) }
     if (!online) {
         MenuItem(Icons.Rounded.VisibilityOff, "Quitar del reproductor") { vm.sheet = Sheet.ConfirmHide(listOf(id)) }
         MenuItem(Icons.Rounded.Delete, "Eliminar del teléfono", danger = true) { vm.sheet = Sheet.ConfirmDelete(listOf(id)) }

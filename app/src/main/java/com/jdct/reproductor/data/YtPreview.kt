@@ -66,7 +66,7 @@ object YtPreview {
                 if (item?.url != it.url) return@launch
                 val http = DefaultHttpDataSource.Factory().setUserAgent(ua).setAllowCrossProtocolRedirects(true)
                 val p = ExoPlayer.Builder(app)
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(com.jdct.reproductor.playback.OnlineSource.chunked(http)))
                     // con el foco de audio, la música de la app se pausa sola mientras suena la vista previa
                     .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
                     .build()

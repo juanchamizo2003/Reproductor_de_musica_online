@@ -1,0 +1,297 @@
+package com.jdct.reproductor.data
+
+import android.app.ActivityManager
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Lo nuevo de la 10.0: celulares de gama baja, registro de errores, historial por día, aviso de actualizaciones,
+ * despertador con música e importar listas de Spotify. Se guarda aparte (prefs «extras») para no tocar state.json.
+ */
+object Extras {
+    private lateinit var prefs: SharedPreferences
+    private lateinit var app: Context
+
+    /** Celular con poca memoria: reproductor «Simple» al empezar y se prepara menos por adelantado */
+    var lowRam = false; private set
+
+    fun init(ctx: Context) {
+        if (::prefs.isInitialized) return
+        app = ctx.applicationContext
+        prefs = app.getSharedPreferences("extras", Context.MODE_PRIVATE)
+        lowRam = runCatching {
+            val am = app.getSystemService(ActivityManager::class.java)
+            val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+            am.isLowRamDevice || am.memoryClass <= 192 || mi.totalMem < 3L * 1024 * 1024 * 1024
+        }.getOrDefault(false)
+        watchCrashes()
+        loadHistory()
+        alarmOn = prefs.getBoolean("alarmOn", false)
+        alarmH = prefs.getInt("alarmH", 7); alarmM = prefs.getInt("alarmM", 0)
+        autoSave = prefs.getBoolean("autoSave", !lowRam)
+    }
+
+    // ================= registro de errores =================
+    private val logFile get() = File(app.filesDir, "errores.txt")
+
+    private fun watchCrashes() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching { write("CIERRE INESPERADO (hilo ${t.name})", e) }
+            prev?.uncaughtException(t, e)
+        }
+    }
+
+    /** Anota un error (no cierra la app): queda para «Enviar registro de errores» */
+    fun log(what: String, e: Throwable? = null) { runCatching { write(what, e) } }
+
+    @Synchronized private fun write(what: String, e: Throwable?) {
+        val f = logFile
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        val trace = e?.let { android.util.Log.getStackTraceString(it).lines().take(25).joinToString("\n") }.orEmpty()
+        f.appendText("[$stamp] $what\n$trace\n\n")
+        // solo lo último (unos 60 KB): no crece sin fin
+        if (f.length() > 90_000) f.writeText(f.readText().takeLast(60_000))
+    }
+
+    fun errorCount(): Int = runCatching { Regex("""^\[\d{4}-""", RegexOption.MULTILINE).findAll(logFile.readText()).count() }.getOrDefault(0)
+    fun clearLog() { runCatching { logFile.delete() } }
+
+    /** El texto que se envía: modelo, Android, versión y los errores. No lleva nombres de canciones ni datos personales */
+    fun report(ctx: Context): String {
+        val ver = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
+        val body = runCatching { logFile.readText() }.getOrDefault("").takeLast(20_000)
+        return "Registro de errores de Música $ver\n${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" +
+            (if (lowRam) " · poca memoria" else "") + "\n\n" + body.ifBlank { "Sin errores anotados." }
+    }
+
+    fun shareLog(ctx: Context) {
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report(ctx))
+            .putExtra(Intent.EXTRA_SUBJECT, "Errores de Música")
+        ctx.startActivity(Intent.createChooser(i, "Enviar registro de errores").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    // ================= historial por día =================
+    /** (id de la canción, momento en que empezó) · lo más nuevo primero · hasta 3000 */
+    var history by mutableStateOf<List<Pair<Long, Long>>>(emptyList()); private set
+
+    private fun loadHistory() {
+        history = runCatching {
+            val a = JSONArray(prefs.getString("hist", "[]"))
+            List(a.length() / 2) { a.getLong(it * 2) to a.getLong(it * 2 + 1) }
+        }.getOrDefault(emptyList())
+    }
+
+    fun addHistory(id: Long) {
+        if (!::prefs.isInitialized) return
+        val now = System.currentTimeMillis()
+        // la misma canción tocada dos veces seguidas en menos de un minuto cuenta una vez
+        history.firstOrNull()?.let { (last, at) -> if (last == id && now - at < 60_000) return }
+        val l = (listOf(id to now) + history).take(3000)
+        history = l
+        val a = JSONArray(); l.forEach { a.put(it.first); a.put(it.second) }
+        prefs.edit().putString("hist", a.toString()).apply()
+    }
+
+    fun clearHistory() { history = emptyList(); prefs.edit().remove("hist").apply() }
+
+    /** Agrupa por día: «Hoy», «Ayer» o la fecha */
+    fun historyByDay(): List<Pair<String, List<Pair<Long, Long>>>> {
+        val cal = Calendar.getInstance()
+        fun day(ms: Long): Int { cal.timeInMillis = ms; return cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR) }
+        val today = day(System.currentTimeMillis()); val yest = day(System.currentTimeMillis() - 86_400_000L)
+        val fmt = SimpleDateFormat("EEEE d 'de' MMMM", Locale("es"))
+        return history.groupBy { day(it.second) }.map { (d, l) ->
+            (when (d) { today -> "Hoy"; yest -> "Ayer"; else -> fmt.format(Date(l.first().second)).replaceFirstChar { it.uppercase() } }) to l
+        }
+    }
+
+    // ================= tu año en música =================
+    class Year(val year: Int, val plays: Int, val minutes: Long, val songs: List<Pair<Song, Int>>, val artists: List<Pair<String, Int>>, val fromHistory: Boolean)
+
+    /** Lo más escuchado del año (del historial; si aún es corto, de todas las veces que sonó cada canción) */
+    fun year(plays: Map<Long, Int>): Year {
+        val y = Calendar.getInstance().get(Calendar.YEAR)
+        val start = Calendar.getInstance().apply { set(y, 0, 1, 0, 0, 0) }.timeInMillis
+        val h = history.filter { it.second >= start }
+        val counts: Map<Long, Int> = if (h.size >= 30) h.groupingBy { it.first }.eachCount() else plays
+        val songs = counts.entries.mapNotNull { (id, n) -> Library.byId(id)?.let { it to n } }.sortedByDescending { it.second }
+        val artists = songs.flatMap { (s, n) -> NameClean.allArtists("", s.artist).ifEmpty { listOf(s.artist) }.map { it to n } }
+            .filter { it.first != "Artista desconocido" }
+            .groupBy({ it.first.trim() }, { it.second }).mapValues { it.value.sum() }.entries.sortedByDescending { it.value }.map { it.key to it.value }
+        val total = songs.sumOf { it.second }
+        val minutes = songs.sumOf { (s, n) -> s.durationMs * n } / 60_000
+        return Year(y, total, minutes, songs.take(5), artists.take(5), h.size >= 30)
+    }
+
+    // ================= actualizaciones =================
+    const val REPO = "juanchamizo2003/Reproductor_de_musica_online"
+    class Update(val version: String, val notes: String, val apkUrl: String?, val page: String)
+    /** Versión nueva encontrada en GitHub (null = estás al día o no se pudo revisar) */
+    var update by mutableStateOf<Update?>(null)
+    /** Ya se mostró el aviso en esta sesión */
+    var updateShown = false
+
+    private fun parts(v: String) = v.trim().removePrefix("v").removePrefix("V").split('.', '-', ' ').mapNotNull { it.toIntOrNull() }
+    fun newer(remote: String, local: String): Boolean {
+        val a = parts(remote); val b = parts(local)
+        for (i in 0 until maxOf(a.size, b.size)) { val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }; if (x != y) return x > y }
+        return false
+    }
+
+    /** Revisa en GitHub si hay una versión nueva (como mucho una vez al día, salvo que se pida a mano) */
+    suspend fun checkUpdate(ctx: Context, force: Boolean = false): Update? = withContext(Dispatchers.IO) {
+        if (!force && System.currentTimeMillis() - prefs.getLong("updAt", 0) < 20 * 3600_000L) return@withContext update
+        if (Online.net(ctx) == "none") return@withContext null
+        val r = runCatching {
+            val c = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
+            c.connectTimeout = 8000; c.readTimeout = 8000
+            c.setRequestProperty("Accept", "application/vnd.github+json")
+            c.setRequestProperty("User-Agent", "Musica-app")
+            if (c.responseCode != 200) { c.disconnect(); return@runCatching null }
+            val o = JSONObject(c.inputStream.bufferedReader().use { it.readText() }); c.disconnect()
+            val tag = o.optString("tag_name")
+            val assets = o.optJSONArray("assets") ?: JSONArray()
+            val apk = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name").endsWith(".apk") }?.optString("browser_download_url")
+            Update(tag.removePrefix("v"), o.optString("body").trim(), apk, o.optString("html_url"))
+        }.onFailure { log("Revisar actualizaciones", it) }.getOrNull()
+        prefs.edit().putLong("updAt", System.currentTimeMillis()).apply()
+        val local = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
+        val u = r?.takeIf { newer(it.version, local) }
+        withContext(Dispatchers.Main) { update = u }
+        u
+    }
+
+    /** Baja el APK nuevo con el administrador de descargas de Android y abre el instalador al terminar */
+    fun downloadUpdate(ctx: Context, u: Update): Long? = runCatching {
+        val url = u.apkUrl ?: return null
+        val dm = ctx.getSystemService(android.app.DownloadManager::class.java)
+        val req = android.app.DownloadManager.Request(android.net.Uri.parse(url))
+            .setTitle("Música ${u.version}")
+            .setMimeType("application/vnd.android.package-archive")
+            .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalFilesDir(ctx, android.os.Environment.DIRECTORY_DOWNLOADS, "Musica-${u.version}.apk")
+        File(ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "Musica-${u.version}.apk").delete()
+        dm.enqueue(req)
+    }.onFailure { log("Bajar actualización", it) }.getOrNull()
+
+    /** 0..100, o -1 si falló; 100 = listo */
+    fun downloadProgress(ctx: Context, id: Long): Int = runCatching {
+        val dm = ctx.getSystemService(android.app.DownloadManager::class.java)
+        dm.query(android.app.DownloadManager.Query().setFilterById(id)).use { c ->
+            if (!c.moveToFirst()) return -1
+            when (c.getInt(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS))) {
+                android.app.DownloadManager.STATUS_SUCCESSFUL -> 100
+                android.app.DownloadManager.STATUS_FAILED -> -1
+                else -> {
+                    val done = c.getLong(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                    val all = c.getLong(c.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                    if (all > 0) (done * 99 / all).toInt() else 0
+                }
+            }
+        }
+    }.getOrDefault(-1)
+
+    fun install(ctx: Context, id: Long) {
+        val dm = ctx.getSystemService(android.app.DownloadManager::class.java)
+        val uri = dm.getUriForDownloadedFile(id) ?: return
+        // Android pide una vez permitir «instalar apps desconocidas» para Música
+        if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+            runCatching {
+                ctx.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:" + ctx.packageName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            return
+        }
+        runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { log("Abrir instalador", it) }
+    }
+
+    // ================= despertador con música =================
+    var alarmOn by mutableStateOf(false); private set
+    var alarmH by mutableStateOf(7); private set
+    var alarmM by mutableStateOf(0); private set
+
+    fun setAlarm(ctx: Context, on: Boolean, h: Int = alarmH, m: Int = alarmM) {
+        alarmOn = on; alarmH = h; alarmM = m
+        prefs.edit().putBoolean("alarmOn", on).putInt("alarmH", h).putInt("alarmM", m).apply()
+        schedule(ctx)
+    }
+
+    /** El próximo momento de la alarma (hoy si aún no pasó, si no mañana) */
+    fun nextAlarm(): Long {
+        val c = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, alarmH); set(Calendar.MINUTE, alarmM); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+        if (c.timeInMillis <= System.currentTimeMillis() + 5_000) c.add(Calendar.DAY_OF_YEAR, 1)
+        return c.timeInMillis
+    }
+
+    private fun alarmIntent(ctx: Context): PendingIntent {
+        val i = Intent(ctx, com.jdct.reproductor.playback.PlaybackService::class.java).setAction(ALARM_ACTION)
+        return PendingIntent.getForegroundService(ctx, 77, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+    const val ALARM_ACTION = "jdct.ALARM"
+
+    /** Programa (o quita) la alarma en Android. Se llama al cambiarla, al sonar y al encender el teléfono */
+    fun schedule(ctx: Context) {
+        if (!::prefs.isInitialized) init(ctx)
+        val am = ctx.getSystemService(AlarmManager::class.java) ?: return
+        val pi = alarmIntent(ctx)
+        am.cancel(pi)
+        if (!alarmOn) return
+        val at = nextAlarm()
+        runCatching {
+            val show = PendingIntent.getActivity(ctx, 78, Intent(ctx, com.jdct.reproductor.MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), pi)
+        }.onFailure {
+            // sin permiso de alarma exacta: suena igual, con unos minutos de diferencia como mucho
+            log("Programar alarma exacta", it)
+            runCatching { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi) }
+        }
+    }
+
+    fun alarmLabel(): String = "%d:%02d %s".format(if (alarmH % 12 == 0) 12 else alarmH % 12, alarmM, if (alarmH < 12) "a. m." else "p. m.")
+
+    // ================= guardar la biblioteca en línea para escucharla sin internet =================
+    var autoSave by mutableStateOf(true); private set
+    fun useAutoSave(v: Boolean) { autoSave = v; prefs.edit().putBoolean("autoSave", v).apply() }
+
+    // ================= importar de Spotify =================
+    fun isSpotify(link: String) = Regex("""https?://open\.spotify\.com/(intl-[a-z]+/)?(playlist|album|track)/[A-Za-z0-9]+""").containsMatchIn(link)
+
+    /** Nombre y canciones (título, artista) de una lista, álbum o canción de Spotify, desde su página pública (sin cuenta) */
+    suspend fun spotify(link: String): Pair<String, List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        val m = Regex("""open\.spotify\.com/(?:intl-[a-z]+/)?(playlist|album|track)/([A-Za-z0-9]+)""").find(link) ?: error("Enlace no válido")
+        val (kind, id) = m.destructured
+        val c = URL("https://open.spotify.com/embed/$kind/$id").openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+        val html = c.inputStream.bufferedReader().use { it.readText() }; c.disconnect()
+        fun unesc(s: String) = runCatching { JSONObject("{\"v\":\"$s\"}").getString("v") }.getOrDefault(s)
+        val name = Regex(""""type":"$kind","name":"((?:[^"\\]|\\.)*)"""").find(html)?.groupValues?.get(1)?.let(::unesc) ?: "Spotify"
+        val tl = html.substringAfter("\"trackList\":[", "")
+        val tracks = Regex(""""title":"((?:[^"\\]|\\.)*)","subtitle":"((?:[^"\\]|\\.)*)"""").findAll(tl)
+            .map { unesc(it.groupValues[1]) to unesc(it.groupValues[2]).replace(" ", " ") }.toList()
+            .ifEmpty { if (kind == "track") listOf(name to (Regex(""""artists":\[\{"name":"((?:[^"\\]|\\.)*)"""").find(html)?.groupValues?.get(1)?.let(::unesc) ?: "")) else emptyList() }
+        name to tracks.distinct()
+    }
+}

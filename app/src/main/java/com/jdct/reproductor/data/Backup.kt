@@ -14,6 +14,7 @@ object Backup {
         o.put("date", System.currentTimeMillis())
         o.put("store", Store.toJson())
         o.put("online", Online.exportJson())
+        o.put("gustos", Taste.toJson())
         val lyrics = JSONObject()
         java.io.File(Store.filesDir, "lyrics").listFiles()?.forEach { f -> lyrics.put(f.nameWithoutExtension, f.readText()) }
         o.put("lyrics", lyrics)
@@ -35,6 +36,7 @@ object Backup {
         val o = JSONObject(text)
         require(o.optString("app") == "JDCT Reproductor") { "Ese archivo no es una copia de JDCT Reproductor" }
         o.optJSONArray("online")?.let { Online.importJson(it) }
+        o.optJSONObject("gustos")?.let { Taste.restore(it) }
         Store.fromJson(o.getJSONObject("store"))
         o.optJSONObject("lyrics")?.let { l ->
             l.keys().forEach { k -> k.toLongOrNull()?.let { LyricsRepo.save(it, l.optString(k)) } }

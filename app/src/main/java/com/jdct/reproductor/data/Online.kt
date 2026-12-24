@@ -43,8 +43,18 @@ object Online {
     var saver by mutableStateOf(true); private set
     /** Al terminar la cola sigue con más canciones del mismo artista */
     var radio by mutableStateOf(true); private set
-    /** Tope del espacio temporal, en MB; 0 = no se guarda nada (lo normal: escuchar en línea no ocupa espacio) */
+    /** Tope del espacio temporal, en MB; 0 = «Recientes» (OnlineSource.RECENT_MB: solo las últimas canciones) */
     var cacheMb by mutableIntStateOf(0); private set
+    /** Ya vio la guía de Descargar (con la elección del espacio temporal): sale solo la primera vez */
+    var dlIntroSeen by mutableStateOf(true); private set
+    fun markDlIntro() { dlIntroSeen = true; prefs.edit().putBoolean("dlIntro", true).apply() }
+    /** El teléfono no tiene espacio para guardar lo que suena: se avisa que después tendrá que cargar otra vez */
+    var lowSpace by mutableStateOf(false)
+    /** Lo que se usa si nunca se eligió: 2 GB si sobra espacio, menos si el teléfono tiene poco */
+    fun defaultCacheMb(ctx: Context): Int {
+        val free = runCatching { ctx.cacheDir.usableSpace }.getOrDefault(0L) / (1024L * 1024L)
+        return when { free > 10_000 -> 2000; free > 4_000 -> 1000; free > 1_500 -> 500; else -> 0 }
+    }
     fun useWifiOnly(v: Boolean) { wifiOnly = v; prefs.edit().putBoolean("wifiOnly", v).apply(); refreshNet() }
     /** Se puede escuchar en línea ahora (hay internet y no lo impide «Solo con Wi-Fi»): sin esto se ven en gris */
     var reachable by mutableStateOf(true); private set
@@ -64,7 +74,7 @@ object Online {
     }
     fun useSaver(v: Boolean) { saver = v; prefs.edit().putBoolean("saver", v).apply() }
     fun useRadio(v: Boolean) { radio = v; prefs.edit().putBoolean("radio", v).apply() }
-    fun useCacheMb(v: Int) { cacheMb = v; prefs.edit().putInt("cacheMb", v).apply() }
+    fun useCacheMb(v: Int) { cacheMb = v; prefs.edit().putInt("cacheMb2", v).apply() }
 
     /** "wifi", "mobile" o "none" */
     fun net(ctx: Context): String = runCatching {
@@ -88,7 +98,10 @@ object Online {
         if (::prefs.isInitialized) return
         prefs = ctx.applicationContext.getSharedPreferences("en_linea", Context.MODE_PRIVATE)
         wifiOnly = prefs.getBoolean("wifiOnly", false); saver = prefs.getBoolean("saver", true)
-        radio = prefs.getBoolean("radio", true); cacheMb = prefs.getInt("cacheMb", 0)
+        radio = prefs.getBoolean("radio", true); 
+        // espacio temporal siempre activo: si nunca se eligió (o era el viejo «Nada»), según el espacio libre
+        dlIntroSeen = prefs.getBoolean("dlIntro", false)
+        cacheMb = prefs.getInt("cacheMb2", -1).takeIf { it >= 0 } ?: prefs.getInt("cacheMb", 0).takeIf { it > 0 } ?: defaultCacheMb(ctx)
         watchNet(ctx)
         runCatching {
             val a = JSONArray(prefs.getString("songs", "[]"))
@@ -183,9 +196,16 @@ object Online {
     fun urlOfVideo(videoId: String): String = "https://www.youtube.com/watch?v=$videoId"
     fun item(id: Long): YtItem? = synchronized(meta) { meta[id] }?.let { m -> YtItem(m.url, m.song.title, m.song.artist, m.song.durationMs / 1000, m.thumb, album = m.song.album.takeIf { it != "En línea" }) }
 
+    /** Con ahorro de datos: la misma imagen en tamaño chico (unas 10 veces menos peso) */
+    private fun lighter(u: String): String = when {
+        u.contains("ytimg.com") -> u.replace(Regex("""(maxresdefault|sddefault|hq720|hqdefault)"""), "mqdefault")
+        Regex("""=w\d+-h\d+""").containsMatchIn(u) -> u.replace(Regex("""=w\d+-h\d+"""), "=w300-h300")
+        else -> u
+    }
+
     /** Portada: la miniatura del video, recortada al centro y guardada (así se ve aunque no haya internet) */
     fun cover(id: Long, out: File): Boolean {
-        val u = synchronized(meta) { meta[id]?.thumb } ?: return false
+        val u = synchronized(meta) { meta[id]?.thumb }?.let { u -> val c = appCtx; if (c != null && lowQuality(c)) lighter(u) else u } ?: return false
         return runCatching {
             val c = URL(u).openConnection() as HttpURLConnection
             c.connectTimeout = 10_000; c.readTimeout = 15_000

@@ -1,3 +1,4 @@
+@file:OptIn(kotlinx.coroutines.FlowPreview::class)
 package com.jdct.reproductor.ui
 
 import com.jdct.reproductor.data.withOverride
@@ -28,8 +29,10 @@ import com.jdct.reproductor.data.LyricsRepo
 import com.jdct.reproductor.data.LyricShare
 import com.jdct.reproductor.playback.Items
 import com.jdct.reproductor.playback.PlaybackService
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -97,6 +100,10 @@ sealed interface Sheet {
     data class SongColors(val id: Long) : Sheet
     data class DesignMenu(val id: Long) : Sheet
     data class DesignQR(val id: Long) : Sheet
+    data class SongShare(val id: Long) : Sheet
+    data object Alarm : Sheet
+    data object Year : Sheet
+    data object Update : Sheet
 }
 
 /** Una línea en «Sincronizar letra»: el texto y el momento en que empieza (o null si falta marcarla). */
@@ -121,6 +128,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     var queue by mutableStateOf<List<Long>>(emptyList()); private set
     var curIndex by mutableIntStateOf(-1); private set
     var posMs by mutableLongStateOf(0L); private set
+    var bufMs by mutableLongStateOf(0L); private set
     var durMs by mutableLongStateOf(0L); private set
     private var unshuffled: List<Long>? = Store.loadShuffle().second
     private fun saveShuffle() = Store.saveShuffle(shuffle, unshuffled)
@@ -833,6 +841,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     fun onScanned(text: String?, songs: List<Song>) {
         if (text != null && text.trim().startsWith("MD1:")) { receiveDesign(text); return }
+        // el código QR de una canción que compartió otra persona
+        if (text != null && openLink(text)) return
         val ch = text?.let { LyricShare.parseChunk(it) }
         if (ch == null) { if (text != null) toast("Ese código no es de Música"); scanParts.clear(); scanTotal = 0; return }
         if (scanTotal != ch.second) { scanParts.clear(); scanTotal = ch.second }
@@ -843,14 +853,17 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         if (raw == null) toast("No se pudo leer el código") else receiveLyrics(raw, "qr.lrc", songs)
     }
 
+    /** Cola deslizada desde abajo en el reproductor: 0 cerrada · 1 a media pantalla · 2 completa */
+    var qPanel by mutableStateOf(0)
     fun closePlayer() {
-        playerOpen = false; lyrFull = false
+        playerOpen = false; lyrFull = false; qPanel = 0
         if (fromPfx) { fromPfx = false; pages.add("pfx") }
     }
     var coverRequest by mutableStateOf<Long?>(null)
     var lrcFileRequest by mutableStateOf<Long?>(null)
     var exportRequest by mutableStateOf(false)
     var importRequest by mutableStateOf(false)
+    var tasteRequest by mutableStateOf(false)
 
     /**
      * Una sola vez: el 3 de diciembre se aplicaron por error todas las propuestas de «Arreglar los nombres».
@@ -892,13 +905,31 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     init {
         repairNames1()
+        // tus gustos: la primera vez arrancan con lo que ya se sabía (veces escuchadas y favoritas)
+        viewModelScope.launch { Library.loaded.first { it }; com.jdct.reproductor.data.Taste.seed(Store.plays.value, Store.favorites.value.toSet()) { Library.byId(it) } }
         connect()
+        // con Wi-Fi se guardan completas las en línea de tu biblioteca y favoritas (para escucharlas sin internet)
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.merge(Store.olib, Store.favorites, androidx.compose.runtime.snapshotFlow { com.jdct.reproductor.data.Online.reachable to com.jdct.reproductor.data.Extras.autoSave })
+                .debounce(25_000).collect { saveOffline() }
+        }
+        // ¿hay una versión nueva en GitHub? (una vez al día, sin molestar al abrir)
+        viewModelScope.launch {
+            delay(6000)
+            val u = runCatching { com.jdct.reproductor.data.Extras.checkUpdate(ctx) }.getOrNull()
+            if (u != null && !com.jdct.reproductor.data.Extras.updateShown && onbStep < 0 && tourStep < 0) {
+                com.jdct.reproductor.data.Extras.updateShown = true
+                toast("Hay una versión nueva de Música (${u.version})", "Ver") { sheet = Sheet.Update }
+            }
+        }
         // cuando cambia la canción, el agente busca su letra si no tiene
         viewModelScope.launch { androidx.compose.runtime.snapshotFlow { curId }.collect { id -> lyrAdjust = false; lyrMoved = 0; id?.let { autoLyricsFor(it) } } }
         viewModelScope.launch {
             while (isActive) {
                 controller?.let { c ->
                     posMs = c.currentPosition.coerceAtLeast(0)
+                    // cuánto hay cargado (las en línea lo muestran en la barra, como en un video)
+                    bufMs = c.bufferedPosition.coerceAtLeast(0)
                     if (c.duration > 0) durMs = c.duration
                 }
                 delay(250)
@@ -959,31 +990,251 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         val s = com.jdct.reproductor.data.Online.song(id) ?: return
         radioFor = id
         viewModelScope.launch {
-            val found = runCatching { com.jdct.reproductor.data.YtDownloader.search(s.artist, "songs").items }.getOrDefault(emptyList())
             val inQueue = queue.toSet()
-            val fresh = found.filter { it.kind != "album" && it.kind != "artist" }
-                .filter { com.jdct.reproductor.data.Online.idFor(it.url) !in inQueue }.take(15)
+            fun isNew(it: com.jdct.reproductor.data.YtItem) = com.jdct.reproductor.data.Online.idFor(it.url) !in inQueue
+            val key = s.artist.lowercase().trim()
+            // 1) más del mismo artista (la primera vez); 2) si ya se pusieron o no quedan nuevas, parecidas de otros artistas
+            var fresh = emptyList<com.jdct.reproductor.data.YtItem>()
+            if (key !in radioArtists) {
+                val found = runCatching { com.jdct.reproductor.data.YtDownloader.search(s.artist, "songs").items }.getOrDefault(emptyList())
+                fresh = com.jdct.reproductor.data.Taste.rank(found.filter { it.kind != "album" && it.kind != "artist" }.filter(::isNew), { it.title }, { it.artist }).take(15)
+                if (fresh.size < 3) fresh = emptyList()
+            }
+            val similar = fresh.isEmpty()
+            if (similar) fresh = similarTo(s, ::isNew)
             if (fresh.isEmpty()) return@launch
+            radioArtists += key
             val ids = com.jdct.reproductor.data.Online.registerAll(fresh)
             val cc = controller ?: return@launch
+            val gone = trimPlayed(cc)
             cc.addMediaItems(ids.map(Items::stub))
-            unshuffled = unshuffled?.let { it + ids }; saveShuffle()
-            toast("Sigue sonando: más de ${s.artist}")
+            unshuffled = unshuffled?.let { u -> u.filter { it !in gone } + ids }; saveShuffle()
+            toast(if (similar) "Sigue sonando: parecidas a ${s.artist}" else "Sigue sonando: más de ${s.artist}")
         }
+    }
+    /**
+     * La radio no para, pero la cola no crece sin fin: de las que ya sonaron quedan solo las últimas [keep]
+     * (para poder volver atrás); las más viejas se quitan. Devuelve las que se quitaron.
+     */
+    private fun trimPlayed(c: MediaController, keep: Int = 20): Set<Long> {
+        val tl = c.currentTimeline
+        if (tl.isEmpty) return emptySet()
+        val played = ArrayList<Int>()
+        var i = tl.getPreviousWindowIndex(c.currentMediaItemIndex, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+        while (i != androidx.media3.common.C.INDEX_UNSET && played.size < 5000) {
+            played += i
+            i = tl.getPreviousWindowIndex(i, Player.REPEAT_MODE_OFF, c.shuffleModeEnabled)
+        }
+        if (played.size <= keep) return emptySet()
+        val drop = played.drop(keep).sortedDescending()
+        val ids = drop.mapNotNull { c.getMediaItemAt(it).mediaId.toLongOrNull() }.toSet()
+        // de atrás hacia adelante, por tramos seguidos (menos avisos al reproductor)
+        var k = 0
+        while (k < drop.size) {
+            var start = drop[k]; val end = drop[k] + 1
+            while (k + 1 < drop.size && drop[k + 1] == start - 1) { k++; start = drop[k] }
+            c.removeMediaItems(start, end)
+            k++
+        }
+        return ids
+    }
+
+    /** «Para ti»: se está armando una mezcla (la pantalla muestra que carga) */
+    var forYouBusy by mutableStateOf<String?>(null)
+
+    /**
+     * Mezcla con tus artistas favoritos (según lo que escuchas): unas canciones de cada uno, ordenadas por tus gustos.
+     * Con [artist] es la radio de ese artista. Al terminar, la radio sigue con parecidas.
+     */
+    fun forYou(artist: String? = null) {
+        if (forYouBusy != null) return
+        com.jdct.reproductor.data.Online.blocked(ctx)?.let { toast(it); return }
+        val who = artist?.let { listOf(it) } ?: com.jdct.reproductor.data.Taste.topArtists(8)
+        if (who.isEmpty()) { toast("Escucha un poco más y aquí aparecerán mezclas para ti"); return }
+        forYouBusy = artist ?: "mix"
+        viewModelScope.launch {
+            try {
+                val per = if (artist != null) 25 else 6
+                val found = who.map { a ->
+                    async(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { com.jdct.reproductor.data.YtDownloader.search(a, "songs").items }.getOrDefault(emptyList())
+                            .filter { it.kind != "album" && it.kind != "artist" && it.durationSec in 60..600 }
+                            // solo las de ese artista (la búsqueda trae también canciones de otros con nombres parecidos)
+                            .filter { com.jdct.reproductor.data.Taste.sameArtist(it.artist, a) }.take(per)
+                    }
+                }.flatMap { it.await() }.distinctBy { com.jdct.reproductor.data.Online.idFor(it.url) }
+                val ranked = com.jdct.reproductor.data.Taste.rank(found, { it.title }, { it.artist })
+                // la mezcla va revuelta (si no, sonarían todas las de un artista seguidas)
+                val list = if (artist != null) ranked else ranked.take(35).shuffled()
+                if (list.isEmpty()) { toast("No pude armar la mezcla. Revisa tu internet"); return@launch }
+                val ids = com.jdct.reproductor.data.Online.registerAll(list)
+                playIds(ids, ids.first())
+                playerOpen = true
+                toast(if (artist != null) "Radio de $artist" else "Mezcla para ti: ${ids.size} canciones")
+            } finally { forYouBusy = null }
+        }
+    }
+
+    /** Guarda para escuchar sin internet (con Wi-Fi) las canciones en línea que guardaste: favoritas primero */
+    fun saveOffline() {
+        if (!com.jdct.reproductor.data.Extras.autoSave) return
+        val on = com.jdct.reproductor.data.Online::isOnline
+        val ids = (Store.favorites.value.filter(on) + Store.olib.value + Store.playlists.value.flatMap { it.songs }.filter(on)).distinct()
+        com.jdct.reproductor.playback.OnlineSource.saveLibrary(ctx, ids.mapNotNull { Library.byId(it)?.uri })
+    }
+
+    /** La mezcla automática de YouTube que sale de una canción (canciones parecidas) */
+    private suspend fun mixOf(seed: com.jdct.reproductor.data.YtItem, max: Int = 50) = runCatching {
+        val vid = com.jdct.reproductor.data.Online.videoId(seed.url)
+        com.jdct.reproductor.data.YtDownloader.collection("https://www.youtube.com/watch?v=$vid&list=RD$vid", max = max).items
+    }.getOrDefault(emptyList())
+
+    /**
+     * Mezclas por momento: «new» novedades de tus artistas · «gym» para entrenar · «sleep» para dormir ·
+     * «discover» artistas nuevos parecidos a los tuyos.
+     */
+    fun moodMix(kind: String) {
+        if (forYouBusy != null) return
+        com.jdct.reproductor.data.Online.blocked(ctx)?.let { toast(it); return }
+        val T = com.jdct.reproductor.data.Taste
+        val Y = com.jdct.reproductor.data.YtDownloader
+        val top = T.topArtists(8)
+        if ((kind == "new" || kind == "discover") && top.isEmpty()) { toast("Escucha un poco más y aquí aparecerán tus artistas"); return }
+        forYouBusy = kind
+        viewModelScope.launch {
+            try {
+                fun ok(l: List<com.jdct.reproductor.data.YtItem>, maxSec: Long = 600) = l.filter { it.kind != "album" && it.kind != "artist" && it.durationSec in 60..maxSec }
+                val list: List<com.jdct.reproductor.data.YtItem> = when (kind) {
+                    "new" -> {
+                        val y = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+                        top.take(6).map { a ->
+                            async(kotlinx.coroutines.Dispatchers.IO) {
+                                ok(runCatching { Y.search("$a $y", "songs").items }.getOrDefault(emptyList())).filter { T.sameArtist(it.artist, a) }.take(4)
+                            }
+                        }.flatMap { it.await() }.shuffled()
+                    }
+                    "discover" -> {
+                        // de la canción más fuerte de tus artistas sale una mezcla: se quedan solo los artistas que aún no escuchas
+                        val known = T.topArtists(40)
+                        val seeds = top.shuffled().take(2).mapNotNull { a -> runCatching { ok(Y.search(a, "songs").items).firstOrNull() }.getOrNull() }
+                        seeds.flatMap { mixOf(it) }.let(::ok).filter { x -> known.none { T.sameArtist(x.artist, it) } }
+                            .distinctBy { it.artist.lowercase() }.shuffled()
+                    }
+                    else -> {
+                        val q = if (kind == "gym") "música para entrenar motivación" else "música relajante para dormir"
+                        val seed = ok(runCatching { Y.search(q, "songs").items }.getOrDefault(emptyList()), 1800)
+                        (seed.take(6) + seed.take(2).flatMap { mixOf(it) }).let { ok(it, if (kind == "sleep") 1800 else 600) }
+                    }
+                }.distinctBy { com.jdct.reproductor.data.Online.idFor(it.url) }.take(40)
+                if (list.isEmpty()) { toast("No pude armar la mezcla. Revisa tu internet"); return@launch }
+                val ids = com.jdct.reproductor.data.Online.registerAll(list)
+                playIds(ids, ids.first())
+                playerOpen = true
+                toast(when (kind) { "new" -> "Novedades de tus artistas"; "gym" -> "Para entrenar"; "sleep" -> "Para dormir"; else -> "Descubrir" } + ": ${ids.size} canciones")
+            } finally { forYouBusy = null }
+        }
+    }
+
+    /** Importando una lista de Spotify: el progreso que se muestra */
+    var importBusy by mutableStateOf<String?>(null)
+    /** Pasa una lista (o álbum) de Spotify a Música: busca cada canción y crea la lista con el mismo nombre */
+    fun importSpotify(link: String) {
+        if (importBusy != null) return
+        com.jdct.reproductor.data.Online.blocked(ctx)?.let { toast(it); return }
+        importBusy = "Leyendo la lista de Spotify…"
+        viewModelScope.launch {
+            try {
+                val (name, tracks) = runCatching { com.jdct.reproductor.data.Extras.spotify(link) }.getOrElse {
+                    com.jdct.reproductor.data.Extras.log("Importar de Spotify", it); toast("No pude leer ese enlace de Spotify"); return@launch
+                }
+                if (tracks.isEmpty()) { toast("Esa lista de Spotify está vacía o es privada"); return@launch }
+                val found = ArrayList<com.jdct.reproductor.data.YtItem>()
+                tracks.chunked(4).forEachIndexed { ci, ch ->
+                    importBusy = "Buscando ${minOf((ci + 1) * 4, tracks.size)} de ${tracks.size}…"
+                    ch.map { (t, a) ->
+                        async(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { com.jdct.reproductor.data.YtDownloader.search("$t $a", "songs").items.firstOrNull { it.kind != "album" && it.kind != "artist" } }.getOrNull()
+                        }
+                    }.forEach { d -> d.await()?.let(found::add) }
+                }
+                if (found.isEmpty()) { toast("No encontré esas canciones. Revisa tu internet"); return@launch }
+                val ids = com.jdct.reproductor.data.Online.registerAll(found.distinctBy { it.url })
+                val pl = Store.newPlaylist(name, ids)
+                pages.clear(); playerOpen = false; screen = "library"; tab = "lists"; group = "list" to pl.id.toString()
+                toast("Lista «$name»: ${ids.size} de ${tracks.size} canciones", "Escuchar") { playIds(ids, ids.first()) }
+            } finally { importBusy = null }
+        }
+    }
+
+    /** Enlace para compartir una canción: el de YouTube Music (si es del teléfono, una búsqueda con su nombre) */
+    fun songLink(id: Long): String? {
+        val s = Library.byId(id) ?: return null
+        com.jdct.reproductor.data.Online.url(id)?.let { return "https://music.youtube.com/watch?v=" + com.jdct.reproductor.data.Online.videoId(it) }
+        val q = (s.title + " " + s.artist.takeIf { it != "Artista desconocido" }.orEmpty()).trim()
+        return "https://music.youtube.com/search?q=" + java.net.URLEncoder.encode(q, "UTF-8")
+    }
+
+    /** Llegó un enlace (QR, compartir): YouTube, búsqueda de YouTube Music o Spotify */
+    fun openLink(t: String): Boolean {
+        val l = t.trim()
+        if (com.jdct.reproductor.data.Extras.isSpotify(l)) { importSpotify(l); return true }
+        if (!com.jdct.reproductor.data.YtDownloader.isLink(l)) return false
+        val q = if (l.contains("/search")) runCatching { android.net.Uri.parse(l).getQueryParameter("q") }.getOrNull() else null
+        dlStack.clear(); handleOpen("download")
+        sharedPlay = !com.jdct.reproductor.data.YtDownloader.isPlaylistLink(l); sharedLink = q ?: l
+        return true
+    }
+
+    /** artistas de los que la radio ya puso canciones (la próxima vez van parecidas de otros) */
+    private val radioArtists = HashSet<String>()
+
+    /**
+     * Canciones del mismo estilo de otros artistas: la mezcla automática que YouTube arma para esa canción
+     * (la misma que sale al darle «Mix» allá). Se quitan las del mismo artista, las largas (recopilaciones) y las repetidas.
+     */
+    private suspend fun similarTo(s: Song, isNew: (com.jdct.reproductor.data.YtItem) -> Boolean): List<com.jdct.reproductor.data.YtItem> {
+        val url = curId?.let { com.jdct.reproductor.data.Online.url(it) } ?: return emptyList()
+        val vid = com.jdct.reproductor.data.Online.videoId(url)
+        val mix = runCatching { com.jdct.reproductor.data.YtDownloader.collection("https://www.youtube.com/watch?v=$vid&list=RD$vid", max = 50).items }
+            .getOrDefault(emptyList())
+        val me = s.artist.lowercase().trim()
+        val ok = mix.filter { isNew(it) && it.durationSec in 60..600 }
+        val others = ok.filter { a -> a.artist.lowercase().trim().let { it != me && !it.contains(me) && !me.contains(it) } }
+        // varios artistas, no diez del mismo: hasta 3 por artista
+        val per = HashMap<String, Int>()
+        // tus gustos: fuera lo que no te interesa, primero artistas que te gustan y de vez en cuando uno nuevo
+        val ranked = com.jdct.reproductor.data.Taste.rank(others.ifEmpty { ok }, { it.title }, { it.artist })
+        return ranked.filter { per.merge(it.artist.lowercase().trim(), 1, Int::plus)!! <= 3 }.take(15)
     }
 
     /** Reanudar donde quedó: carga la última cola en pausa. */
     private fun maybeResume(c: MediaController) {
         if (c.mediaItemCount > 0 || !Store.settings.value.resume) return
-        viewModelScope.launch {
-            Library.loaded.first { it }
-            val (ids, idx, pos) = Store.loadPlayer()
-            val valid = ids.filter { Library.byId(it) != null }
-            if (valid.isEmpty() || c.mediaItemCount > 0) return@launch
-            val start = ids.getOrNull(idx)?.let { valid.indexOf(it) }?.takeIf { it >= 0 } ?: 0
-            c.setMediaItems(valid.map(Items::stub), start, pos)
-            c.prepare()
-        }
+        viewModelScope.launch { Library.loaded.first { it }; restoreSaved(c, play = false) }
+    }
+
+    /**
+     * Vuelve a poner la última cola donde quedó (también las canciones en línea). Devuelve false si no había nada guardado.
+     * Lo usan el arranque, el botón de play y la barra de abajo cuando todavía no hay nada cargado: así nunca empieza
+     * una aleatoria si había una canción a medias.
+     */
+    private fun restoreSaved(c: MediaController, play: Boolean): Boolean {
+        if (c.mediaItemCount > 0) { if (play) { c.prepare(); c.play() }; return true }
+        val (ids, idx, pos) = Store.loadPlayer()
+        val valid = ids.filter { Library.byId(it) != null }
+        if (valid.isEmpty()) return false
+        val start = ids.getOrNull(idx)?.let { valid.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        c.setMediaItems(valid.map(Items::stub), start, if (ids.getOrNull(idx) == valid[start]) pos else 0L)
+        c.prepare()
+        if (play) c.play()
+        return true
+    }
+
+    /** Barra de abajo sin canción puesta: sigue con la última que sonó; si nunca sonó nada, mezcla todo */
+    fun resumeOrShuffle(all: List<Long>) {
+        val c = controller ?: return
+        // si la biblioteca todavía se está leyendo, se espera un momento (antes salía una aleatoria)
+        viewModelScope.launch { Library.loaded.first { it }; if (restoreSaved(c, play = true)) playerOpen = true else shuffleAll(all) }
     }
 
     override fun onCleared() {
@@ -992,6 +1243,30 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     // ---------- acciones del reproductor ----------
     /** [tail]: canciones que siguen después de [ids] (p. ej. el resto de la biblioteca tras una búsqueda). */
+    /**
+     * Suena ya la que tocaste y el resto de la lista se arma aparte (revisar cuáles ya tienes en el teléfono tarda):
+     * cuando está, se pone antes y después de ella en la cola sin cortarla.
+     */
+    fun playFirstThen(firstId: Long, rest: suspend () -> List<Long>) {
+        playIds(listOf(firstId), firstId)
+        viewModelScope.launch {
+            val ids = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { rest() }.getOrNull() }
+                ?.distinct() ?: return@launch
+            val c = controller ?: return@launch
+            // si mientras tanto pusiste otra cosa, no se toca
+            if (c.mediaItemCount != 1 || c.getMediaItemAt(0).mediaId != firstId.toString()) return@launch
+            val at = ids.indexOf(firstId)
+            if (at < 0 || ids.size < 2) return@launch
+            val before = ids.subList(0, at); val after = ids.subList(at + 1, ids.size)
+            unshuffled = ids; saveShuffle()
+            if (shuffle) c.addMediaItems((before + after).shuffled().map(Items::stub))
+            else {
+                if (after.isNotEmpty()) c.addMediaItems(after.map(Items::stub))
+                if (before.isNotEmpty()) c.addMediaItems(0, before.map(Items::stub))
+            }
+        }
+    }
+
     fun playIds(ids: List<Long>, startId: Long, tail: List<Long> = emptyList(), autoplay: Boolean = true) {
         val c = controller ?: return
         if (ids.isEmpty()) return
@@ -1007,6 +1282,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     /** Deja una canción cargada EN PAUSA (sin sonar): la usan el tutorial y Personalizar para mostrar el reproductor. */
     fun shuffleQuiet(ids: List<Long>) {
         if (ids.isEmpty()) return
+        // si había una canción guardada se usa esa (en pausa), no una al azar
+        controller?.let { if (restoreSaved(it, play = false)) return }
         shuffle = true
         playIds(ids, ids.random(), autoplay = false)
     }
@@ -1020,7 +1297,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     fun toggle(fallback: () -> List<Long>) {
         val c = controller ?: return
-        if (c.mediaItemCount == 0) { shuffleAll(fallback()); return }
+        if (c.mediaItemCount == 0) { viewModelScope.launch { Library.loaded.first { it }; if (!restoreSaved(c, play = true)) shuffleAll(fallback()) }; return }
         if (c.isPlaying) c.pause() else {
             if (c.playbackState == Player.STATE_ENDED) c.seekToDefaultPosition()
             c.prepare(); c.play()
@@ -1213,6 +1490,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 if (p == "lyr") leaveLyrEditor()
                 if (p == "pfx") pfxSnap = null
             }
+            playerOpen && qPanel > 0 -> qPanel = 0
             playerOpen -> closePlayer()
             selMode -> endSel()
             selLists.isNotEmpty() -> selLists.clear()
@@ -1293,6 +1571,13 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         "local" -> d.lib
         "online" -> savedOnline(d)
         "all" -> d.lib + savedOnline(d)
+        // las que escuchabas mucho y hace rato no suenan
+        "forgot" -> {
+            val lately = Store.recent.value.take(40).toSet()
+            val lib = d.lib.associateBy { it.id }
+            d.plays.entries.filter { it.value >= 3 && it.key !in lately }.sortedByDescending { it.value }
+                .mapNotNull { (id, _) -> lib[id] ?: d.byId[id]?.takeIf { id in d.online } }.take(50)
+        }
         else -> emptyList()
     }
 
@@ -1303,7 +1588,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         val g = group
         if (g?.first == "auto") {
             val l = autoSongs(d, g.second).filter(::match)
-            return if (g.second == "top") l else sortSongs(l, d.st.sortKey, d.st.sortDesc)
+            return if (g.second == "top" || g.second == "forgot") l else sortSongs(l, d.st.sortKey, d.st.sortDesc)
         }
         if (g?.first == "list") {
             val pl = d.playlists.find { it.id.toString() == g.second } ?: return emptyList()

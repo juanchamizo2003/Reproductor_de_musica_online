@@ -363,12 +363,20 @@ object Downloads {
             val thumbUrl = it0.thumb ?: YtDownloader.bestThumb(info.thumbnails)
             val hasCover = thumbUrl != null && runCatching { squareCover(thumbUrl, cover) }.getOrDefault(false)
             // 2) nombre, artista, álbum y portada dentro del archivo (se ven en cualquier reproductor)
-            val tagged = m4a && runCatching { Tagger.write(tmp, title, artist, it0.album, if (hasCover) cover else null) }.getOrDefault(false)
+            //    Normal (M4A) con la librería de etiquetas; Alta (.ogg con Opus) con OpusTags
+            val tagged = runCatching {
+                when {
+                    m4a -> Tagger.write(tmp, title, artist, it0.album, if (hasCover) cover else null)
+                    ext == "ogg" -> OpusTags.write(ogg, title, artist, it0.album, if (hasCover) cover else null)
+                    else -> false
+                }
+            }.onFailure { android.util.Log.w("JdctDl", "no se pudieron escribir las etiquetas", it) }.getOrDefault(false)
 
             // 3) a Música/Descargas
             val id: Long? = publish(ctx, file, clean, ext, mime, title, artist, it0.album)
             if (id != null) {
                 if (!tagged) Store.setOverride(id, Override(title = title, artist = artist.ifBlank { null }, album = it0.album))
+                // la app guarda también su copia (se ve al instante aunque Android tarde en leer la del archivo)
                 if (hasCover) ArtLoader.saveCustomCover(ctx, id, Uri.fromFile(cover))
             }
             return id
@@ -447,7 +455,14 @@ object Downloads {
     }
 
     /** Portada cuadrada (los videos son 16:9: se recorta el centro) */
-    private fun squareCover(url: String, out: File): Boolean {
+    internal fun squareCover(url: String, out: File): Boolean {
+        // YouTube Music da la portada en 120 px («=w120-h120…»): se pide la misma en 720 px; si falla, la chica
+        val big = url.replace(Regex("""=w\d+-h\d+"""), "=w720-h720").replace(Regex("""=s\d+(-|$)"""), "=s720$1")
+        if (big != url && runCatching { squareFrom(big, out) }.getOrDefault(false)) return true
+        return squareFrom(url, out)
+    }
+
+    private fun squareFrom(url: String, out: File): Boolean {
         val c = URL(url).openConnection() as HttpURLConnection
         c.setRequestProperty("User-Agent", YtDownloader.UA); c.connectTimeout = 10_000; c.readTimeout = 20_000
         val raw = c.inputStream.use { BitmapFactory.decodeStream(it) } ?: return false
@@ -500,7 +515,7 @@ object Downloads {
 }
 
 /** Escribe nombre, artista, álbum y portada dentro de un M4A */
-private object Tagger {
+internal object Tagger {
     fun write(f: File, title: String, artist: String, album: String?, cover: File?): Boolean {
         org.jaudiotagger.tag.TagOptionSingleton.getInstance().isAndroid = true
         java.util.logging.Logger.getLogger("org.jaudiotagger").level = java.util.logging.Level.OFF
@@ -509,11 +524,29 @@ private object Tagger {
         tag.setField(org.jaudiotagger.tag.FieldKey.TITLE, title)
         if (artist.isNotBlank()) tag.setField(org.jaudiotagger.tag.FieldKey.ARTIST, artist)
         if (!album.isNullOrBlank()) tag.setField(org.jaudiotagger.tag.FieldKey.ALBUM, album)
-        if (cover != null) {
+        if (cover != null && cover.exists()) {
+            val bytes = cover.readBytes()
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+
+            val artwork = org.jaudiotagger.tag.images.StandardArtwork().apply {
+                binaryData = bytes
+                mimeType = "image/jpeg"
+                pictureType = 3
+                description = ""
+                width = opts.outWidth
+                height = opts.outHeight
+            }
             tag.deleteArtworkField()
-            tag.setField(org.jaudiotagger.tag.images.ArtworkFactory.createArtworkFromFile(cover))
+            tag.setField(artwork)
         }
-        af.commit()
+        try { af.commit() } catch (e: org.jaudiotagger.audio.exceptions.CannotWriteException) {
+            // los M4A de YouTube son «fragmentados»: la librería escribe bien, pero su revisión final se confunde
+            // y avisa «incorrect offsets». Se vuelve a leer el archivo y, si quedó todo, vale.
+            if (e.message?.contains("incorrect offsets") != true) throw e
+            val back = org.jaudiotagger.audio.AudioFileIO.read(f).tag ?: throw e
+            if (back.getFirst(org.jaudiotagger.tag.FieldKey.TITLE) != title || (cover != null && back.firstArtwork == null)) throw e
+        }
         return true
     }
 }

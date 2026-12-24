@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Letras que se comparten (archivos .lrc temporales) -->
+    <!-- Letras que se comparten (archivos .lrc temporales) e imágenes de «Tu año en música» -->
     <cache-path name="share" path="share/" />
 </paths>

@@ -153,8 +153,8 @@ class VideoActivity : ComponentActivity() {
             override fun hasPreviousMediaItem() = idx > 0
             override fun seekToNext() { if (idx < queue.size - 1) load(idx + 1) }
             override fun seekToNextMediaItem() = seekToNext()
-            // como en la música: si ya avanzó un poco, vuelve al inicio; si no, al anterior
-            override fun seekToPrevious() { if (currentPosition > 3000 || idx == 0) seekTo(0) else load(idx - 1) }
+            // en videos: un toque = video anterior (para volver al inicio está la barra y -5 s); en el primero, al inicio
+            override fun seekToPrevious() { if (idx == 0) seekTo(0) else load(idx - 1) }
             override fun seekToPreviousMediaItem() { if (idx > 0) load(idx - 1) }
         }
 

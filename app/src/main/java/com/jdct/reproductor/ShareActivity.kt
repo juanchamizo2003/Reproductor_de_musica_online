@@ -72,10 +72,15 @@ class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val text = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        val url = Regex("""https?://\S+""").findAll(text).map { it.value.trimEnd('.', ',', ')') }
-            .firstOrNull { YtDownloader.isLink(it) }
+        val links = Regex("""https?://\S+""").findAll(text).map { it.value.trimEnd('.', ',', ')') }.toList()
+        // una lista o álbum de Spotify: se abre la app y se pasa entera a Música
+        links.firstOrNull { com.jdct.reproductor.data.Extras.isSpotify(it) }?.let { openApp(it, play = false); return }
+        val url0 = links.firstOrNull { YtDownloader.isLink(it) }
+        // enlace de búsqueda (una canción que alguien compartió desde Música): se busca por su nombre
+        val searchQ = url0?.takeIf { it.contains("/search") }?.let { runCatching { android.net.Uri.parse(it).getQueryParameter("q") }.getOrNull() }
+        val url = url0?.takeIf { searchQ == null }
         // desde el menú de una canción sin enlace: se busca su video por nombre
-        val q = intent?.getStringExtra("ytq")
+        val q = intent?.getStringExtra("ytq") ?: searchQ
         if (url == null && q != null) {
             setContent {
                 val st by Store.settings.collectAsState()

@@ -5,6 +5,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.draw.shadow
+import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -44,6 +45,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Download
@@ -156,7 +158,7 @@ fun LibraryScreen(vm: MainVM, d: Data) {
             Row(Modifier.fillMaxWidth().height(70.dp).padding(top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Logo(34.dp)
                 if (vm.searching || vm.query.isNotEmpty()) {
-                    SearchField(vm.query, Modifier.weight(1f).padding(start = 10.dp).tourTarget(vm, "searchfield"), Modifier.tourTarget(vm, "searchclose"), onClose = { vm.query = ""; vm.searching = false }) { vm.query = it }
+                    SearchField(vm.query, Modifier.weight(1f).padding(start = 10.dp).tourTarget(vm, "searchfield"), Modifier.tourTarget(vm, "searchclose"), onClose = { vm.query = ""; vm.searching = false }, voice = rememberVoice(vm) { vm.query = it }) { vm.query = it }
                 } else {
                     Text("Música", style = TextStyle(brush = P.grad), fontWeight = FontWeight.ExtraBold, fontSize = 21.sp, modifier = Modifier.padding(start = 10.dp).weight(1f))
                     // la cola al lado del buscador (se esconde mientras buscas)
@@ -176,7 +178,7 @@ fun LibraryScreen(vm: MainVM, d: Data) {
                     Icon(Icons.Rounded.CloudOff, null, tint = P.muted, modifier = Modifier.size(18.dp))
                     val lctx = androidx.compose.ui.platform.LocalContext.current
                     val wifiOnly = remember(com.jdct.reproductor.data.Online.reachable) { com.jdct.reproductor.data.Online.blocked(lctx)?.startsWith("Activaste") == true }
-                    Text(if (wifiOnly) "Sin Wi-Fi (activaste «Solo con Wi-Fi»): las canciones en línea se ven en gris y se saltan" else "Sin conexión: las canciones en línea se ven en gris y se saltan", color = P.muted, fontSize = 12.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(start = 10.dp))
+                    Text(if (wifiOnly) "Sin Wi-Fi (activaste «Solo con Wi-Fi»): suenan las en línea que ya escuchaste completas; las demás se ven en gris" else "Sin conexión: suenan las en línea que ya escuchaste completas; las demás se ven en gris", color = P.muted, fontSize = 12.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(start = 10.dp))
                 }
             }
             }
@@ -390,7 +392,7 @@ private fun GroupRow(cover: Song?, title: String, sub: String, icon: (@Composabl
 }
 
 @Composable
-private fun SearchField(value: String, modifier: Modifier, closeMod: Modifier, onClose: () -> Unit, onChange: (String) -> Unit) {
+private fun SearchField(value: String, modifier: Modifier, closeMod: Modifier, onClose: () -> Unit, voice: (() -> Unit)? = null, onChange: (String) -> Unit) {
     val focus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Row(modifier.height(44.dp).clip(RoundedCornerShape(14.dp)).background(P.surface2).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -400,6 +402,8 @@ private fun SearchField(value: String, modifier: Modifier, closeMod: Modifier, o
             BasicTextField(value, onChange, singleLine = true, textStyle = TextStyle(color = P.fg, fontSize = 15.sp), cursorBrush = SolidColor(P.rose),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus))
         }
+        // buscar hablando
+        if (value.isEmpty() && voice != null) IconButton(onClick = voice) { Icon(Icons.Rounded.Mic, "Buscar por voz", tint = P.muted) }
         IconButton(onClick = onClose, modifier = closeMod) { Icon(Icons.Rounded.Close, "Cerrar búsqueda", tint = P.muted) }
     }
 }
@@ -408,7 +412,7 @@ private fun SearchField(value: String, modifier: Modifier, closeMod: Modifier, o
 fun MiniPlayer(vm: MainVM, d: Data) {
     val s = vm.curId?.let { d.byId[it] }
     Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth().tourTarget(vm, "mini").clip(RoundedCornerShape(16.dp)).background(P.surface2)
-        .clickable { if (s != null) vm.playerOpen = true else vm.shuffleAll(d.lib.map { it.id }) }) {
+        .clickable { if (s != null) vm.playerOpen = true else vm.resumeOrShuffle(d.lib.map { it.id }) }) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (s != null) Cover(s, Modifier.size(44.dp), radius = 10.dp)
             else Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(P.overlay), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.MusicNote, null, tint = P.muted) }
@@ -455,6 +459,7 @@ fun SelBar(vm: MainVM, d: Data) {
         val pid = vm.group?.takeIf { it.first == "list" }?.second?.toLongOrNull()
         // las canciones en línea no tienen archivo: no se editan, borran ni comparten
         val files = ids.filterNot { com.jdct.reproductor.data.Online.isOnline(it) }
+        val saved = ids.filter { it in d.olib }
         if (n == 1 && files.size == 1) SelIcon(Icons.Rounded.Edit, "Editar nombre, artista y portada", true) { vm.sheet = Sheet.Edit(ids.first()) }
         if (pid != null) SelIcon(Icons.Rounded.PlaylistRemove, "Quitar de esta lista", n > 0) {
             val before = d.playlists.find { it.id == pid }?.songs.orEmpty()
@@ -469,7 +474,13 @@ fun SelBar(vm: MainVM, d: Data) {
             vm.endSel()
             vm.toast(if (gone.size == 1) "Quitada de favoritas" else "${gone.size} quitadas de favoritas", "Deshacer") { gone.forEach { com.jdct.reproductor.data.Store.toggleFav(it) } }
         }
-        else SelIcon(Icons.Rounded.Delete, "Eliminar del teléfono", files.isNotEmpty(), danger = true) { vm.sheet = Sheet.ConfirmDelete(files) }
+        else if (files.isNotEmpty() || saved.isEmpty()) SelIcon(Icons.Rounded.Delete, "Eliminar del teléfono", files.isNotEmpty(), danger = true) { vm.sheet = Sheet.ConfirmDelete(files) }
+        // las guardadas en línea se quitan todas de una vez (antes era de una en una desde su menú)
+        if (saved.isNotEmpty() && pid == null) SelIcon(Icons.Rounded.BookmarkRemove, "Quitar de mi biblioteca", true) {
+            com.jdct.reproductor.data.Store.removeFromLib(saved)
+            vm.endSel()
+            vm.toast(if (saved.size == 1) "Quitada de tu biblioteca" else "${saved.size} quitadas de tu biblioteca", "Deshacer") { com.jdct.reproductor.data.Store.addToLib(saved) }
+        }
         // lo que se usa menos va en «más»
         var more by remember { mutableStateOf(false) }
         Box {
@@ -625,7 +636,7 @@ private fun SrcChips(value: String, opts: List<Pair<String, String>>, onPick: (S
 }
 
 /** Listas automáticas: se arman solas con lo que tienes (no se pueden borrar ni editar) */
-private val AUTO_LISTS = listOf("fav" to "Favoritas", "top" to "Más escuchadas", "local" to "En el teléfono", "online" to "En línea", "all" to "Todas")
+private val AUTO_LISTS = listOf("fav" to "Favoritas", "top" to "Más escuchadas", "forgot" to "Tus olvidadas", "local" to "En el teléfono", "online" to "En línea", "all" to "Todas")
 private fun autoIcon(k: String) = when (k) {
     "fav" -> Icons.Rounded.Star
     "top" -> Icons.Rounded.TrendingUp
@@ -635,4 +646,6 @@ private fun autoIcon(k: String) = when (k) {
 }
 
 /** Una canción en línea sin internet (se ve en gris y no se puede tocar) */
-private fun offline(s: Song) = s.mime == "online" && !com.jdct.reproductor.data.Online.reachable
+// sin internet: en gris solo las que no están guardadas completas (las completas suenan igual)
+private fun offline(s: Song) = s.mime == "online" && !com.jdct.reproductor.data.Online.reachable &&
+    !com.jdct.reproductor.playback.OnlineSource.isComplete(null, s.uri)

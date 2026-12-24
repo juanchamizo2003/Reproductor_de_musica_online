@@ -94,6 +94,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -180,6 +182,47 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
             onDragEnd = { dragScope.launch { if (dragY.value > size.height * 0.16f) vm.closePlayer() else dragY.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.72f, stiffness = 420f)) } },
             onDragCancel = { dragScope.launch { dragY.animateTo(0f) } },
         )
+    }
+    // cola deslizable desde abajo: su alto sigue al dedo; al soltar queda cerrada, a media pantalla o completa
+    val qH = remember { Animatable(0f) }
+    val qScope = rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val conf = androidx.compose.ui.platform.LocalConfiguration.current
+    val topInset = androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toFloat()
+    val screenH = with(density) { conf.screenHeightDp.dp.toPx() } + topInset
+    val fullH = screenH - topInset
+    val halfH = screenH * 0.55f
+    // se escucha antes que los botones (pasada «Initial»): así también funciona empezando encima de Letra/Cola/…;
+    // un toque normal sigue siendo un toque, solo cuenta como arrastre si el dedo sube
+    val qPull = Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+            val slop = viewConfiguration.touchSlop
+            var dragging = false
+            var acc = Offset.Zero
+            var h = qH.value   // la altura se lleva aquí: al soltar rápido, las animaciones todavía no se han aplicado
+            val vt = androidx.compose.ui.input.pointer.util.VelocityTracker()
+            vt.addPosition(down.uptimeMillis, down.position)
+            while (true) {
+                val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                val d = ch.position - ch.previousPosition
+                vt.addPosition(ch.uptimeMillis, ch.position)
+                // el último tramo puede llegar junto con levantar el dedo: también cuenta
+                if (!ch.pressed) { if (dragging) { h = (h - d.y).coerceIn(0f, fullH); val t = h; qScope.launch { qH.snapTo(t) } }; break }
+                if (!dragging) {
+                    acc += d
+                    if (acc.y < -slop && kotlin.math.abs(acc.y) > kotlin.math.abs(acc.x)) dragging = true
+                    else if (acc.getDistance() > slop * 2) break   // fue hacia un lado o hacia abajo: no es para la cola
+                }
+                if (dragging) { ch.consume(); h = (h - d.y).coerceIn(0f, fullH); val t = h; qScope.launch { qH.snapTo(t) } }
+            }
+            if (dragging) {
+                // un golpe rápido hacia arriba también la abre (aunque el dedo haya subido poco)
+                val fast = vt.calculateVelocity().y < -1800f
+                val k = qSnap(h, halfH, fullH).let { if (fast) maxOf(it, if (h > halfH * 0.9f) 2 else 1) else it }
+                vm.qPanel = k; qScope.launch { qH.animateTo(qTarget(k, halfH, fullH), QSPRING) } }
+        }
     }
     Box(Modifier.fillMaxSize().graphicsLayer {
         translationY = dragY.value
@@ -338,10 +381,19 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                     else Toggle(vm.repeat != Player.REPEAT_MODE_OFF, if (vm.repeat == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                         if (vm.repeat == Player.REPEAT_MODE_ONE) "Repetir esta canción" else "Repetir") { vm.cycleRepeat() }
                 }
-                if (edit == null) { Box(Modifier.fillMaxWidth().tourTarget(vm, "chips")) { Chips(vm, d) }; Box(Modifier.height(14.dp)) }
+                if (edit == null) {
+                    // deslizar hacia arriba desde los botones de abajo (o la rayita) abre la cola; el botón «Cola» sigue igual
+                    Column(Modifier.fillMaxWidth().then(qPull)) {
+                        Box(Modifier.fillMaxWidth().tourTarget(vm, "chips")) { Chips(vm, d) }
+                        Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(36.dp, 4.dp).clip(RoundedCornerShape(50)).background(P.fg.copy(alpha = 0.28f)))
+                        }
+                    }
+                }
                 else Box(Modifier.height(6.dp))
             }
         }
+        if (edit == null) QueuePanel(vm, d, qH, qScope, fullH, halfH)
         if (vm.fromPfx && edit == null) Row(
             Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 58.dp)
                 .clip(RoundedCornerShape(50)).background(Color(0xC7141219)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
@@ -506,18 +558,33 @@ private fun GestureCover(vm: MainVM, s: com.jdct.reproductor.data.Song, shape: a
 }
 
 @Composable
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 private fun SeekBar(vm: MainVM, color: Color = P.rose, times: Boolean = true, thumb: Boolean = true) {
     var dragging by remember { mutableStateOf(false) }
     var dragVal by remember { mutableFloatStateOf(0f) }
     val dur = vm.durMs.coerceAtLeast(1)
     val live = rememberLivePos(vm)
+    val online = vm.curId?.let { com.jdct.reproductor.data.Online.isOnline(it) } == true
     Column(Modifier.padding(top = 18.dp)) {
         Slider(
             value = if (dragging) dragVal else live.value.coerceAtMost(dur).toFloat(),
             onValueChange = { dragging = true; dragVal = it },
             onValueChangeFinished = { vm.seek(dragVal.toLong()); dragging = false },
-            valueRange = 0f..dur.toFloat(),
             colors = SliderDefaults.colors(thumbColor = if (thumb) P.fg else Color.Transparent, activeTrackColor = color, inactiveTrackColor = P.line),
+            // en línea: detrás, más claro, lo que ya está cargado (como en los videos)
+            track = { st ->
+                val span = (st.valueRange.endInclusive - st.valueRange.start).coerceAtLeast(1f)
+                val frac = ((st.value - st.valueRange.start) / span).coerceIn(0f, 1f)
+                val buf = if (online) (vm.bufMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
+                val lineC = P.line
+                androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                    val r = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
+                    drawRoundRect(lineC, cornerRadius = r)
+                    if (buf > frac) drawRoundRect(color.copy(alpha = 0.35f), size = size.copy(width = size.width * buf), cornerRadius = r)
+                    drawRoundRect(color, size = size.copy(width = size.width * frac), cornerRadius = r)
+                }
+            },
+            valueRange = 0f..dur.toFloat(),
         )
         if (times) Row(Modifier.fillMaxWidth()) {
             Text(fmtTime(if (dragging) dragVal.toLong() else vm.posMs), color = P.muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -911,4 +978,62 @@ fun PlayButton(anim: String, playing: Boolean, fx: FxEngine?, ring: Color, shape
             }
             scaleX = sc; scaleY = sc
         }) { content() }
+}
+
+// ---------- cola que sube desde abajo ----------
+private val QSPRING = androidx.compose.animation.core.spring<Float>(dampingRatio = 0.86f, stiffness = 520f)
+/** Al soltar: poco → se cierra; hasta la mitad → media pantalla; casi arriba → completa */
+private fun qSnap(h: Float, half: Float, full: Float): Int = when {
+    h < half * 0.4f -> 0
+    h < (half + full) / 2f -> 1
+    else -> 2
+}
+private fun qTarget(k: Int, half: Float, full: Float) = when (k) { 1 -> half; 2 -> full; else -> 0f }
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.QueuePanel(
+    vm: MainVM, d: Data, qH: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    scope: kotlinx.coroutines.CoroutineScope, fullH: Float, halfH: Float,
+) {
+    // cambios que no vienen del dedo (atrás, los botones de arriba del panel)
+    LaunchedEffect(vm.qPanel) {
+        val t = qTarget(vm.qPanel, halfH, fullH)
+        if (qH.value != t) qH.animateTo(t, QSPRING)
+    }
+    val h = qH.value
+    if (h <= 1f) return
+    val k = (h / fullH).coerceIn(0f, 1f)
+    // fondo oscurecido: tocarlo cierra la cola
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f * k)).pointerInput(Unit) { detectTapGestures { vm.qPanel = 0 } })
+    val dens = androidx.compose.ui.platform.LocalDensity.current
+    var hd by remember { mutableStateOf(0f) }
+    val headDrag = Modifier.pointerInput(Unit) {
+        detectVerticalDragGestures(
+            onDragStart = { hd = qH.value },
+            onVerticalDrag = { c, dy -> c.consume(); hd = (hd - dy).coerceIn(0f, fullH); val t = hd; scope.launch { qH.snapTo(t) } },
+            onDragEnd = { val n = qSnap(hd, halfH, fullH); vm.qPanel = n; scope.launch { qH.animateTo(qTarget(n, halfH, fullH), QSPRING) } },
+            onDragCancel = { scope.launch { qH.animateTo(qTarget(vm.qPanel, halfH, fullH), QSPRING) } },
+        )
+    }
+    Column(
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(with(dens) { h.toDp() })
+            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(P.bg)
+            .border(1.dp, P.fg.copy(alpha = 0.08f), RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+            .clickable(enabled = false) {},
+    ) {
+        Column(Modifier.fillMaxWidth().then(headDrag).padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(40.dp, 4.dp).clip(RoundedCornerShape(50)).background(P.fg.copy(alpha = 0.3f)))
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Cola de reproducción", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = { vm.qPanel = if (vm.qPanel == 2) 1 else 2 }) {
+                    Icon(if (vm.qPanel == 2) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                        if (vm.qPanel == 2) "Achicar la cola" else "Ver la cola completa", tint = P.fg)
+                }
+                IconButton(onClick = { vm.qPanel = 0 }) { Icon(Icons.Rounded.Close, "Cerrar la cola", tint = P.fg) }
+            }
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 16.dp)) {
+            QueuePage(vm, d)
+        }
+    }
 }

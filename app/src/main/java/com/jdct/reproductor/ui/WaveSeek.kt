@@ -176,6 +176,7 @@ fun WaveSeek(vm: MainVM, s: Song, style: String, c1: Color, c2: Color, modifier:
     val dur = vm.durMs.coerceAtLeast(1)
     val line = P.line
     val fg = P.fg
+    val online = com.jdct.reproductor.data.Online.isOnline(s.id)
     Column(modifier.padding(top = 14.dp)) {
         Canvas(
             Modifier.fillMaxWidth().height(56.dp)
@@ -204,13 +205,19 @@ fun WaveSeek(vm: MainVM, s: Song, style: String, c1: Color, c2: Color, modifier:
             val sy = when { !moving -> 1f; anim == "breathe" -> 0.8f + 0.2f * (0.5f + 0.5f * sin(t)); anim == "beat" -> 0.9f + 0.18f * hit; else -> 1f }
             val shine = moving && anim == "shine"
             if (shine) drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height), androidx.compose.ui.graphics.Paint())
+            fun DrawScope.paint(f: Float, a: Color, b: Color, hd: String) = when (bar) {
+                "line" -> { fx?.tick; drawSpecOrLine(bar, fx, f, a, b, line, fg, hd) }
+                "spec" -> if (style == "futur") { fx?.tick; drawSpecOrLine(bar, fx, f, a, b, line, fg, hd) } else drawWave(pk, f, style, a, b, line, fg, phase, vm.isPlaying, hd)
+                "wave" -> drawWave(pk, f, style, a, b, line, fg, phase, vm.isPlaying, hd)
+                else -> drawBarKind(bar, pk, f, a, b, line, fg, hd)
+            }
             scale(1f, sy) {
-                when (bar) {
-                    "line" -> { fx?.tick; drawSpecOrLine(bar, fx, frac, c1, c2, line, fg, head) }
-                    "spec" -> if (style == "futur") { fx?.tick; drawSpecOrLine(bar, fx, frac, c1, c2, line, fg, head) } else drawWave(pk, frac, style, c1, c2, line, fg, phase, vm.isPlaying, head)
-                    "wave" -> drawWave(pk, frac, style, c1, c2, line, fg, phase, vm.isPlaying, head)
-                    else -> drawBarKind(bar, pk, frac, c1, c2, line, fg, head)
-                }
+                // en línea: lo que ya está cargado se ve más claro por delante (como en los videos)
+                val buf = if (online && drag == null) (vm.bufMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
+                paint(frac, c1, c2, head)
+                // encima de la parte gris, sin tapar el indicador de dónde va
+                val from = frac.coerceIn(0f, 1f) * size.width + (if (head == "none") 0f else 3.dp.toPx())
+                if (buf * size.width > from) clipRect(left = from, right = buf * size.width) { paint(1f, fg.copy(alpha = 0.38f), fg.copy(alpha = 0.38f), "none") }
             }
             if (shine) {
                 // una luz que recorre lo que ya sonó (solo se pinta encima de la barra, no en el espacio vacío)

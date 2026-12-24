@@ -43,9 +43,16 @@ object Widgets {
     @Volatile var last = Snap(null, null, null, false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun push(ctx: Context, s: Snap) {
+    fun push(ctx: Context, s0: Snap) {
+        // la biblioteca aún no cargó (recién abierta): el nombre guardado de esa misma canción
+        val s = if (s0.id != null && s0.title == null) saved(ctx)?.takeIf { it.id == s0.id }?.let { s0.copy(title = it.title, artist = it.artist) } ?: s0 else s0
         // misma canción (play/pausa): la línea de la letra se mantiene
         last = if (s.line == null && s.id == last.id) s.copy(line = last.line) else s
+        // se guarda: al actualizar la app o si Android la cierra, el widget sigue mostrando la última canción
+        if (s.id != null) runCatching {
+            ctx.applicationContext.getSharedPreferences("widget", Context.MODE_PRIVATE).edit()
+                .putLong("id", s.id).putString("title", s.title).putString("artist", s.artist).apply()
+        }
         updateAll(ctx)
     }
 
@@ -54,8 +61,15 @@ object Widgets {
         scope.launch { runCatching { render(app) } }
     }
 
+    /** La última canción guardada (en pausa), si la app recién arranca y todavía no hay nada sonando */
+    private fun saved(ctx: Context): Snap? = runCatching {
+        val p = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE)
+        if (!p.contains("id")) null else Snap(p.getLong("id", 0), p.getString("title", null), p.getString("artist", null), false)
+    }.getOrNull()
+
     private fun render(ctx: Context) {
         val mgr = AppWidgetManager.getInstance(ctx)
+        if (last.id == null) saved(ctx)?.let { last = it }
         val s = last
         val art = s.id?.let { ArtLoader.load(ctx, it, 240) }
         // el widget con portada grande la pide con más resolución (solo si está puesto)

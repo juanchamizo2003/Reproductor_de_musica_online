@@ -61,7 +61,8 @@ data class Settings(
     val xfade: Boolean = false,
     val xfadeSec: Int = 5,
     val normVol: Boolean = false,
-    val hpPause: Boolean = true,
+    /** Pausar al quitar audífonos o Bluetooth: apagado de fábrica (la música sigue sonando por el altavoz) */
+    val hpPause: Boolean = false,
     val hpResume: Boolean = false,
     val speed: Float = 1f,
     val sortKey: String = "date",

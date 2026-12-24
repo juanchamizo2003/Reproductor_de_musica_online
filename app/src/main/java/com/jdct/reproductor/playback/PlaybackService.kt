@@ -23,7 +23,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.LibraryResult
+import androidx.media3.common.MediaMetadata
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
@@ -46,7 +48,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
 
     companion object {
         const val ACT_FAV = "jdct.FAV"
@@ -59,7 +61,7 @@ class PlaybackService : MediaSessionService() {
         )
     }
 
-    private var session: MediaSession? = null
+    private var session: MediaLibrarySession? = null
     private lateinit var exo: ExoPlayer
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val fx = AudioFx()
@@ -92,7 +94,10 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(attrs, !st.mixOthers)
             .setHandleAudioBecomingNoisy(st.hpPause)
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(OnlineSource.factory(this)))
+            // revisa cada 64 KB si debe seguir cargando (con 1 MB, en calidad baja se bajaban minutos de más)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(OnlineSource.factory(this)).setContinueLoadingCheckIntervalBytes(64 * 1024))
+            // empieza a sonar con 1 s de audio listo (antes esperaba 2,5 s): las canciones en línea arrancan antes
+            .setLoadControl(SaverLoadControl(this))
             .build()
         exo.repeatMode = Store.loadRepeat().takeIf { it in 0..2 } ?: Player.REPEAT_MODE_ALL
         exo.setPlaybackSpeed(st.speed)
@@ -121,9 +126,8 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java).putExtra("open", "player").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, player)
+        session = MediaLibrarySession.Builder(this, player, Callback())
             .setSessionActivity(open)
-            .setCallback(Callback())
             .setBitmapLoader(ArtBitmapLoader(this))
             .build()
         setMediaNotificationProvider(NotifProvider(this).also { it.setSmallIcon(R.drawable.ic_notif) })
@@ -150,7 +154,7 @@ class PlaybackService : MediaSessionService() {
                 }
                 // sin internet (y sin espacio temporal) una en línea no puede sonar: se pasa a la siguiente del teléfono
                 val mid = mediaItem?.mediaId?.toLongOrNull()
-                if (mid != null && exo.playWhenReady && com.jdct.reproductor.data.Online.isOnline(mid) && com.jdct.reproductor.data.Online.cacheMb == 0) {
+                if (mid != null && exo.playWhenReady && com.jdct.reproductor.data.Online.isOnline(mid) && !OnlineSource.isComplete(this@PlaybackService, mediaItem?.localConfiguration?.uri)) {
                     com.jdct.reproductor.data.Online.blocked(this@PlaybackService)?.let { why -> skipOnline(why); return }
                 }
                 mediaItem?.mediaId?.toLongOrNull()?.let { Store.addRecent(it) }
@@ -159,10 +163,29 @@ class PlaybackService : MediaSessionService() {
                     exo.pause(); Sleep.off()
                 }
                 saveState(); refreshLayout(); pushWidget()
+                prefetchAhead()
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { if (!isPlaying) stopAux(); saveState(); pushWidget() }
+            // tus gustos: al terminar o pasar una canción se anota hasta dónde la escuchaste
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                if (reason == Player.DISCONTINUITY_REASON_REMOVE || reason == Player.DISCONTINUITY_REASON_SKIP) return
+                val item = old.mediaItem ?: return
+                val auto = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+                val other = old.mediaItemIndex != new.mediaItemIndex || item.mediaId != new.mediaItem?.mediaId
+                if (!auto && !other) return
+                val song = item.mediaId.toLongOrNull()?.let { com.jdct.reproductor.data.Library.byId(it) }?.let { it.withOverride(Store.overrides.value[it.id]) } ?: return
+                com.jdct.reproductor.data.Taste.rememberName(song.artist)
+                com.jdct.reproductor.data.Taste.heard(song.title, song.artist, old.positionMs, song.durationMs.takeIf { it > 0 } ?: exo.duration, auto)
+            }
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) prefetchAhead()
+            }
+            // al empezar a sonar (también al reanudar tras abrir la app) se deja lista la siguiente
+            override fun onIsPlayingChanged(isPlaying: Boolean) { if (!isPlaying) { stopAux(); if (alarmAt > 0 && !exo.playWhenReady) alarmAt = 0 } else prefetchAhead(); saveState(); pushWidget() }
             override fun onRepeatModeChanged(repeatMode: Int) { Store.saveRepeat(repeatMode); refreshLayout() }
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) = onlineError()
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                com.jdct.reproductor.data.Extras.log("Error al reproducir (${error.errorCodeName})", error)
+                onlineError()
+            }
             override fun onAudioSessionIdChanged(audioSessionId: Int) = fx.attach(audioSessionId, Store.settings.value)
         })
         fx.attach(exo.audioSessionId, st)
@@ -225,6 +248,24 @@ class PlaybackService : MediaSessionService() {
         return true
     }
 
+    /** Deja lista la dirección de la que suena y de las dos que siguen (si son en línea): al pasar de canción no se espera */
+    private fun prefetchAhead() {
+        val tl = exo.currentTimeline
+        if (tl.isEmpty) return
+        var i = exo.currentMediaItemIndex
+        OnlineSource.prefetch(this, exo.currentMediaItem?.localConfiguration?.uri)
+        // la siguiente: dirección y su comienzo ya guardado (arranca al instante); las otras 3, solo la dirección
+        // (un pedido chico). Con ahorro de datos solo la dirección de la siguiente.
+        val saving = com.jdct.reproductor.data.Online.lowQuality(this)
+        // el comienzo de la siguiente se baja solo cuando la actual ya suena: si no, le quita velocidad al arranque
+        val ready = exo.isPlaying && exo.playbackState == Player.STATE_READY
+        repeat(if (saving) 1 else if (com.jdct.reproductor.data.Extras.lowRam) 2 else 4) { n ->
+            i = tl.getNextWindowIndex(i, if (exo.repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ALL else exo.repeatMode, exo.shuffleModeEnabled)
+            if (i == C.INDEX_UNSET) return
+            OnlineSource.prefetch(this, exo.getMediaItemAt(i).localConfiguration?.uri, warm = n == 0 && ready)
+        }
+    }
+
     /** Una canción en línea falló: se pide otra dirección una vez; si vuelve a fallar se salta a la siguiente */
     private var retriedId: String? = null
     private fun onlineError() {
@@ -278,13 +319,16 @@ class PlaybackService : MediaSessionService() {
             val dur = exo.duration
             if (dur > 0 && exo.currentPosition >= minOf(30_000L, dur / 2)) {
                 playCounted = true
-                exo.currentMediaItem?.mediaId?.toLongOrNull()?.let { Store.addPlay(it) }
+                // cuenta como escuchada: va a «Más escuchadas» y al historial del día
+                exo.currentMediaItem?.mediaId?.toLongOrNull()?.let { Store.addPlay(it); com.jdct.reproductor.data.Extras.addHistory(it) }
             }
         }
         // temporizador: en los últimos 30 s la música baja poco a poco
         val sl0 = Sleep.state.value
         val sleepK = if (sl0.atMs > 0) ((sl0.atMs - System.currentTimeMillis()) / 30000f).coerceIn(0.05f, 1f) else 1f
-        val k = duck * sleepK
+        // despertador: empieza bajito y sube hasta el volumen normal en un minuto
+        val alarmK = if (alarmAt > 0) ((System.currentTimeMillis() - alarmAt) / 60_000f).coerceIn(0.06f, 1f).also { if (it >= 1f) alarmAt = 0 } else 1f
+        val k = duck * sleepK * alarmK
         if (s.xfade && exo.isPlaying) {
             val d = exo.duration
             val p = exo.currentPosition
@@ -388,22 +432,125 @@ class PlaybackService : MediaSessionService() {
         screenRcv = r
     }
 
+    /**
+     * Al conectar o quitar audífonos / Bluetooth algunos equipos mandan «pausa» solos. Si la música venía sonando,
+     * esa pausa se ignora unos segundos (a menos que «Pausar al desconectar» esté encendido o la pida la app).
+     */
+    private var devAt = 0L
+    private var playingAtDev = false
+    /** cuándo llegó la última pausa de fuera de la app (audífono, carro, reloj…) */
+    private var extPauseAt = 0L
+    private fun markDevice() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        // a veces la pausa del equipo llega justo ANTES de que Android avise del cambio: se deshace
+        val justPaused = now - extPauseAt < 2500
+        devAt = now; playingAtDev = exo.playWhenReady || justPaused
+        if (justPaused && !exo.playWhenReady && !Store.settings.value.hpPause && exo.mediaItemCount > 0) {
+            android.util.Log.i("JdctAudio", "pausa del equipo deshecha: sigue sonando")
+            extPauseAt = 0L; exo.play()
+        }
+    }
+    private fun devicePause(): Boolean =
+        !Store.settings.value.hpPause && playingAtDev && android.os.SystemClock.elapsedRealtime() - devAt < 4000
+
     private fun registerHeadphones() {
         val am = getSystemService(AudioManager::class.java) ?: return
         var ready = false
         val cb = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
                 if (!ready) { ready = true; return } // la primera llamada trae los que ya estaban conectados
+                if (addedDevices.any { it.isSink && it.type in HEADSETS }) markDevice()
                 if (Store.settings.value.hpResume && addedDevices.any { it.isSink && it.type in HEADSETS } &&
                     exo.mediaItemCount > 0 && !exo.isPlaying
                 ) exo.play()
+            }
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (removedDevices.any { it.isSink && it.type in HEADSETS }) markDevice()
             }
         }
         am.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
         devCb = cb
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
+
+    // ================= despertador con música =================
+    /** Momento en que empezó a sonar la alarma (el volumen sube poco a poco); 0 = no hay alarma sonando */
+    private var alarmAt = 0L
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == com.jdct.reproductor.data.Extras.ALARM_ACTION) {
+            // Android exige mostrar el aviso enseguida: luego la notificación de la música lo reemplaza
+            runCatching { startForeground(1001, alarmNotif()) }
+            com.jdct.reproductor.data.Extras.schedule(this)   // la de mañana
+            scope.launch { wakeUp() }
+            return START_NOT_STICKY
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun alarmNotif(): android.app.Notification {
+        val nm = getSystemService(android.app.NotificationManager::class.java)
+        nm.createNotificationChannel(android.app.NotificationChannel("alarma", "Despertador", android.app.NotificationManager.IMPORTANCE_LOW))
+        return androidx.core.app.NotificationCompat.Builder(this, "alarma").setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle("Despertador").setContentText("Buenos días: tu música empieza bajito").build()
+    }
+
+    private suspend fun wakeUp() {
+        try {
+            if (!Library.loaded.value) Library.scan(this)
+            if (exo.mediaItemCount == 0) {
+                // lo último que escuchabas; si no hay, tus favoritas revueltas
+                val (ids, idx, _) = Store.loadPlayer()
+                var items = ids.mapNotNull { Items.resolve(it.toString()) }
+                var start = idx
+                if (items.isEmpty()) { items = Store.favorites.value.shuffled().mapNotNull { Items.resolve(it.toString()) }; start = 0 }
+                if (items.isEmpty()) { items = Library.songs.value.shuffled().take(100).map { Items.build(it) }; start = 0 }
+                if (items.isEmpty()) { stopSelf(); return }
+                exo.setMediaItems(items, start.coerceIn(0, items.size - 1), 0)
+                exo.prepare()
+            }
+            // si el volumen del teléfono está casi en cero no despertaría: se sube a un poco menos de la mitad
+            runCatching {
+                val am = getSystemService(AudioManager::class.java)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                if (am.getStreamVolume(AudioManager.STREAM_MUSIC) < max * 2 / 5) am.setStreamVolume(AudioManager.STREAM_MUSIC, max * 2 / 5, 0)
+            }
+            alarmAt = System.currentTimeMillis()
+            exo.volume = 0.06f
+            exo.play()
+        } catch (e: Throwable) {
+            com.jdct.reproductor.data.Extras.log("Despertador", e)
+        }
+    }
+
+    // ================= Android Auto: tu música para elegir desde la pantalla del carro =================
+    private val rootId = "raiz"
+    private fun folder(id: String, title: String) = MediaItem.Builder().setMediaId(id).setMediaMetadata(
+        MediaMetadata.Builder().setTitle(title).setIsBrowsable(true).setIsPlayable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).build()).build()
+
+    /** Las canciones de una carpeta del carro */
+    private fun songsOf(parent: String): List<com.jdct.reproductor.data.Song> {
+        val lib = Library.songs.value
+        fun ids(l: Collection<Long>) = l.mapNotNull { Library.byId(it) }
+        return when {
+            parent == "fav" -> ids(Store.favorites.value)
+            parent == "rec" -> ids(Store.recent.value)
+            parent == "top" -> ids(Store.plays.value.entries.sortedByDescending { it.value }.take(50).map { it.key })
+            parent == "all" -> lib.sortedBy { it.title.lowercase() }.take(500)
+            parent.startsWith("pl") -> Store.playlists.value.firstOrNull { "pl${it.id}" == parent }?.let { ids(it.songs) }.orEmpty()
+            else -> emptyList()
+        }
+    }
+
+    private fun childrenOf(parent: String): List<MediaItem> = if (parent == rootId) {
+        listOf(folder("fav", "Favoritas"), folder("rec", "Recientes"), folder("top", "Más escuchadas"), folder("all", "Todas")) +
+            Store.playlists.value.map { folder("pl${it.id}", it.name) }
+    } else songsOf(parent).map { s ->
+        // «carpeta/canción»: al tocarla suena toda la carpeta desde ahí
+        Items.build(s).buildUpon().setMediaId("$parent/${s.id}").build()
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = session?.player
@@ -423,7 +570,37 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private inner class Callback : MediaSession.Callback {
+    private inner class Callback : MediaLibrarySession.Callback {
+        override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, params: LibraryParams?): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(LibraryResult.ofItem(folder(rootId, "Música"), params))
+
+        override fun onGetChildren(
+            session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String, page: Int, pageSize: Int, params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val all = childrenOf(parentId)
+            val from = (page * pageSize).coerceAtMost(all.size)
+            return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from, (from + pageSize).coerceAtMost(all.size))), params))
+        }
+
+        override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
+            val it = Items.resolve(mediaId.substringAfterLast('/')) ?: return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+            return Futures.immediateFuture(LibraryResult.ofItem(it, null))
+        }
+
+        /** Desde el carro se toca una canción de una carpeta: suena esa carpeta entera, empezando por ella */
+        override fun onSetMediaItems(
+            mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val one = mediaItems.singleOrNull()?.mediaId
+            if (one != null && '/' in one) {
+                val parent = one.substringBeforeLast('/'); val id = one.substringAfterLast('/').toLongOrNull()
+                val list = songsOf(parent)
+                val ix = list.indexOfFirst { it.id == id }
+                if (ix >= 0) return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(list.map { Items.build(it) }, ix, 0))
+            }
+            return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+        }
+
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
             val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(CMD_FAV).add(CMD_REPEAT).build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
@@ -447,10 +624,21 @@ class PlaybackService : MediaSessionService() {
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
 
+        /** Pausa que manda un audífono o carro justo al conectarse o desconectarse: se ignora (sigue sonando) */
+        override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
+            if (playerCommand == Player.COMMAND_PLAY_PAUSE && controller.packageName != packageName && exo.playWhenReady && devicePause()) {
+                android.util.Log.i("JdctAudio", "pausa de ${controller.packageName} ignorada: se acaba de conectar/desconectar un equipo")
+                return SessionResult.RESULT_ERROR_PERMISSION_DENIED
+            }
+            if (playerCommand == Player.COMMAND_PLAY_PAUSE && controller.packageName != packageName && exo.playWhenReady)
+                extPauseAt = android.os.SystemClock.elapsedRealtime()
+            return super.onPlayerCommandRequest(session, controller, playerCommand)
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> =
-            Futures.immediateFuture(mediaItems.mapNotNull { Items.resolve(it.mediaId) }.toMutableList())
+            Futures.immediateFuture(mediaItems.mapNotNull { Items.resolve(it.mediaId.substringAfterLast('/')) }.toMutableList())
 
         /** Al tocar play en el widget o en los audífonos con la app cerrada, sigue donde quedó. */
         override fun onPlaybackResumption(
@@ -488,5 +676,28 @@ private class NotifProvider(ctx: android.content.Context) : DefaultMediaNotifica
         b.add(std(Player.COMMAND_SEEK_TO_NEXT, androidx.media3.session.R.drawable.media3_icon_next, "Siguiente", 2))
         customLayout.getOrNull(0)?.let { b.add(it) }   // repetir
         return b.build()
+    }
+}
+
+
+/**
+ * Cuánto se carga por delante: con Wi-Fi hasta 50 s; con datos móviles y «Ahorro de datos», solo 25 s
+ * (si pasas de canción no se gastó lo que no ibas a escuchar).
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class SaverLoadControl(private val ctx: android.content.Context) :
+    androidx.media3.exoplayer.DefaultLoadControl(
+        androidx.media3.exoplayer.upstream.DefaultAllocator(true, androidx.media3.common.C.DEFAULT_BUFFER_SEGMENT_SIZE),
+        15_000, 50_000, 1_000, 2_000, androidx.media3.common.C.LENGTH_UNSET, false,
+        // guarda los últimos 3 minutos ya escuchados: al retroceder suena sin volver a bajarlos (~3 MB de memoria)
+        180_000, true,
+    ) {
+    private var checkedAt = 0L
+    private var saving = false
+    override fun shouldContinueLoading(parameters: androidx.media3.exoplayer.LoadControl.Parameters): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - checkedAt > 3000) { checkedAt = now; saving = com.jdct.reproductor.data.Online.lowQuality(ctx) }
+        if (saving && parameters.bufferedDurationUs >= 25_000_000L) return false
+        return super.shouldContinueLoading(parameters)
     }
 }

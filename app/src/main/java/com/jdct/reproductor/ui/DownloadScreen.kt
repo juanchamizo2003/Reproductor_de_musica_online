@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -35,10 +37,18 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.LibraryAddCheck
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -54,6 +64,10 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -141,6 +155,35 @@ private fun errText(e: Throwable?) =
     if (e is java.net.UnknownHostException || e is java.io.IOException) "Sin conexión. Revisa tu internet e inténtalo de nuevo."
     else "No se pudo abrir: ${e?.message ?: e?.javaClass?.simpleName ?: "error"}"
 
+private var lowSpaceToldOnce = false
+
+/** Guía de la primera vez en Descargar: cómo se usa y cuánto guardar de lo que escuchas (para qué sirve) */
+@Composable
+private fun DlIntro(onDone: () -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDone, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.padding(horizontal = 18.dp).fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(P.surface)
+            .verticalScroll(rememberScrollState()).padding(20.dp)) {
+            Text("Música de internet", color = P.fg, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, modifier = Modifier.padding(bottom = 14.dp))
+            @Composable fun Step(icon: androidx.compose.ui.graphics.vector.ImageVector, t: String) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(32.dp).clip(CircleShape).background(P.surface2), contentAlignment = Alignment.Center) { Icon(icon, null, tint = P.fg, modifier = Modifier.size(18.dp)) }
+                    Text(t, color = P.fg, fontSize = 14.5.sp, modifier = Modifier.padding(start = 12.dp))
+                }
+            }
+            Step(Icons.Rounded.PlayArrow, "Toca una canción y suena")
+            Step(Icons.Rounded.MoreVert, "Me gusta, no me interesa, video")
+            Step(Icons.Rounded.Download, "Guárdala en el teléfono")
+            Step(Icons.Rounded.Favorite, "Para ti: mezclas a tu gusto")
+            Text("Guardar lo que escuchas", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp))
+            Text("Para repetir sin cargar ni gastar datos.", color = P.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
+            CacheChooser()
+            Box(Modifier.padding(top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(50)).background(P.fg).clickable(onClick = onDone).padding(vertical = 13.dp), contentAlignment = Alignment.Center) {
+                Text("Listo", color = P.bg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
 private class DlActions(
     /** Escuchar en línea en el reproductor principal: [r] suena y [rows] queda como cola */
     val listen: (r: YtItem, rows: List<YtItem>, shuffle: Boolean) -> Unit,
@@ -154,6 +197,14 @@ private class DlActions(
     val open: (YtItem) -> Unit,
     val owned: (YtItem) -> Song?,
     val play: (Long) -> Unit,
+    /** Menú de tres puntos de cada resultado */
+    val isFav: (YtItem) -> Boolean = { false },
+    val toggleFav: (YtItem) -> Unit = {},
+    /** null: ya está en el teléfono (no aplica «agregar a mi biblioteca») */
+    val inLib: (YtItem) -> Boolean? = { null },
+    val toggleLib: (YtItem) -> Unit = {},
+    val video: (YtItem) -> Unit = {},
+    val no: (YtItem) -> Unit = {},
 )
 
 /** Pestaña «Descargar»: buscar, escuchar antes y bajar a Música/Descargas. */
@@ -162,7 +213,11 @@ fun DownloadScreen(vm: MainVM, data: Data) {
     val ctx = LocalContext.current
     // ¿ya la tengo? (se calcula una vez por resultado)
     val ownedCache = remember(data.all) { HashMap<String, Song?>() }
-    val owned: (YtItem) -> Song? = { r -> ownedCache.getOrPut(r.url) { YtDownloader.owned(r, data.all, data.byId) } }
+    // también se usa fuera del hilo de la pantalla (al armar la cola): por eso con candado
+    val owned: (YtItem) -> Song? = { r ->
+        val hit = synchronized(ownedCache) { if (r.url in ownedCache) Result.success(ownedCache[r.url]) else null }
+        hit?.getOrNull() ?: if (hit != null) null else YtDownloader.owned(r, data.all, data.byId).also { s -> synchronized(ownedCache) { ownedCache[r.url] = s } }
+    }
 
     fun play(id: Long) {
         if (data.byId[id] == null) { vm.toast("Un momento: la canción se está agregando a la biblioteca"); return }
@@ -176,13 +231,21 @@ fun DownloadScreen(vm: MainVM, data: Data) {
             YtPreview.stop()
             val songs = rows.filter { it.kind != "album" && it.kind != "artist" }.ifEmpty { listOf(r) }
             val cur = vm.curId
-            if (!mix && cur != null && cur == idOf(r)) vm.toggle { emptyList() }
+            val first = idOf(r)
+            if (!mix && cur != null && cur == first) vm.toggle { emptyList() }
             else {
                 // sin internet (o «solo con Wi-Fi» con datos): se avisa; lo ya escuchado igual puede sonar
-                if (songs.any { Online.isOnline(idOf(it)) }) Online.blocked(ctx)?.let { vm.toast(it) }
-                Online.registerAll(songs.filter { idOf(it) == Online.idFor(it.url) })
-                val ids = songs.map(::idOf).distinct()
-                if (mix) vm.shuffleAll(ids) else { vm.playIds(ids, idOf(r)); if (ids.size == 1) vm.toast("Sonando en línea: «${r.title}»") }
+                if (Online.isOnline(first)) { Online.blocked(ctx)?.let { vm.toast(it) }; Online.register(r) }
+                // el resto (revisar si ya las tienes) se arma aparte: la que tocaste suena ya
+                fun rest(): List<Long> {
+                    Online.registerAll(songs.filter { idOf(it) == Online.idFor(it.url) })
+                    return songs.map(::idOf).distinct()
+                }
+                if (mix) vm.shuffleAll(rest())
+                else {
+                    vm.playFirstThen(first) { rest() }
+                    if (songs.size == 1) vm.toast("Sonando en línea: «${r.title}»")
+                }
             }
         },
         menu = { r ->
@@ -214,6 +277,34 @@ fun DownloadScreen(vm: MainVM, data: Data) {
         open = { r -> vm.dlStack.add(r) },
         owned = owned,
         play = ::play,
+        isFav = { r -> idOf(r) in com.jdct.reproductor.data.Store.favorites.value },
+        toggleFav = { r ->
+            val id = idOf(r)
+            if (Online.isOnline(id)) Online.register(r)
+            val was = id in com.jdct.reproductor.data.Store.favorites.value
+            com.jdct.reproductor.data.Store.toggleFav(id)   // al agregarla, tus gustos la cuentan (+3)
+            vm.toast(if (was) "Quitada de favoritas" else "Te gusta: agregada a favoritas", "Deshacer") { com.jdct.reproductor.data.Store.toggleFav(id) }
+        },
+        inLib = { r -> idOf(r).let { if (Online.isOnline(it)) it in com.jdct.reproductor.data.Store.olib.value else null } },
+        toggleLib = { r ->
+            val id = idOf(r)
+            Online.register(r)
+            val S = com.jdct.reproductor.data.Store
+            if (id in S.olib.value) { S.removeFromLib(listOf(id)); vm.toast("Quitada de tu biblioteca", "Deshacer") { S.addToLib(listOf(id)) } }
+            else { S.addToLib(listOf(id)); vm.toast("Agregada a tu biblioteca: está en Canciones") }
+        },
+        video = { r ->
+            val why = Online.blocked(ctx)
+            if (why != null) vm.toast(why)
+            else ctx.startActivity(android.content.Intent(ctx, com.jdct.reproductor.VideoActivity::class.java)
+                .putExtra("ytq", videoQuery(r.title, r.artist)).putExtra("title", r.title).putExtra("song", r.url))
+        },
+        no = { r ->
+            val T = com.jdct.reproductor.data.Taste
+            if (T.isNo(r.title, r.artist)) { T.undoNotInterested(r.title, r.artist); vm.toast("Listo: puede volver a salir en la radio") }
+            else { T.rememberName(r.artist); T.notInterested(r.title, r.artist)
+                vm.toast("No te la pondremos en la radio ni en «Para ti»", "Deshacer") { T.undoNotInterested(r.title, r.artist) } }
+        },
     )
 
     // vista previa: la barra avanza; si empieza la música de la app, la vista previa se detiene
@@ -225,6 +316,13 @@ fun DownloadScreen(vm: MainVM, data: Data) {
     }
     // avisos del gestor de descargas (p. ej. «Lista creada»)
     LaunchedEffect(Downloads.message) { Downloads.message?.let { vm.toast(it); Downloads.message = null } }
+    // sin espacio para guardar lo que suena: se avisa una vez por sesión
+    LaunchedEffect(Online.lowSpace) {
+        if (Online.lowSpace && !lowSpaceToldOnce) {
+            lowSpaceToldOnce = true
+            vm.toast("Tu teléfono tiene poco espacio: las canciones no se pueden guardar y al repetirlas tendrán que cargar otra vez")
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         val top = vm.dlStack.lastOrNull()
@@ -233,6 +331,8 @@ fun DownloadScreen(vm: MainVM, data: Data) {
             "artist" -> ArtistView(vm, top, act)
             else -> SearchView(vm, data, act)
         }
+        // la primera vez: cómo se usa Descargar y cuánto guardar de lo que escuchas
+        if (!Online.dlIntroSeen && vm.tourStep < 0) DlIntro { Online.markDlIntro() }
         YtPreview.item?.let { p -> PreviewBar(p, Downloads.find(p.url), owned(p) != null, Modifier.align(Alignment.BottomCenter), onDownload = { act.download(p) }) }
     }
 }
@@ -262,24 +362,39 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
         if (Search.mode == "downloads") Search.mode = "songs"
         Search.q = t; Search.lastSearched = t; sugs = emptyList()
         focus.clearFocus(); kb?.hide()
+        // enlace de Spotify: se pasa la lista entera a Música
+        if (com.jdct.reproductor.data.Extras.isSpotify(t)) { vm.importSpotify(t); Search.q = ""; Search.lastSearched = null; return }
         if (!YtDownloader.isLink(t)) DlStore.addHistory(t)   // los enlaces no llenan el historial
         // enlace de una playlist o álbum: se abre entero
         if (YtDownloader.isPlaylistLink(t)) { act.open(YtItem(t, "Playlist", "", 0, null, "album")); return }
         Search.loading = true; Search.err = null; Search.page = null; Search.pg = 0
         scope.launch {
             runCatching { YtDownloader.search(t, Search.mode) }
-                .onSuccess { Search.results = it.items; Search.page = it; Search.searched = true }
+                .onSuccess { p ->
+                    Search.results = p.items; Search.page = p; Search.searched = true
+                    // las primeras canciones quedan listas de una vez (6 con Wi-Fi, 2 con datos): si tocas una, suena casi al instante.
+                    // Con Wi-Fi guardan además sus primeros segundos (128 KB cada una): suenan desde el teléfono mientras se conecta.
+                    val wifi = Online.net(ctx) == "wifi"
+                    p.items.filter { it.kind != "album" && it.kind != "artist" && act.owned(it) == null }.take(when { Online.lowQuality(ctx) -> 0; wifi -> if (com.jdct.reproductor.data.Extras.lowRam) 3 else 6; else -> 2 }).forEachIndexed { i, it ->
+                        com.jdct.reproductor.playback.OnlineSource.prefetch(ctx, android.net.Uri.parse("${Online.SCHEME}://v/${Online.videoId(it.url)}"),
+                            warm = wifi, warmBytes = com.jdct.reproductor.playback.OnlineSource.WARM_SMALL)
+                    }
+                }
                 .onFailure { Search.results = emptyList(); Search.searched = true; Search.err = errText(it) }
             Search.loading = false
             list.scrollToItem(0)
         }
     }
 
+    // buscar hablando: lo que digas se busca de una vez
+    val voice = rememberVoice(vm) { t -> go(t) }
+
     // enlace compartido desde YouTube: se busca solo y queda listo para escuchar o bajar
     LaunchedEffect(vm.sharedLink) {
         val l = vm.sharedLink ?: return@LaunchedEffect
         vm.sharedLink = null
         val play = vm.sharedPlay; vm.sharedPlay = false
+        if (com.jdct.reproductor.data.Extras.isSpotify(l)) { vm.importSpotify(l); return@LaunchedEffect }
         if (YtDownloader.isPlaylistLink(l)) { Search.loading = false; go(l); return@LaunchedEffect }
         Search.mode = "songs"; Search.q = l; Search.lastSearched = l; sugs = emptyList()
         Search.loading = true; Search.err = null; Search.page = null; Search.pg = 0
@@ -327,10 +442,7 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = if (YtPreview.item != null) 120.dp else 24.dp)) {
         item {
             Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Descargar", color = P.fg, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp)
-                    Text("Busca, escucha y guarda para oír sin internet", color = P.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                Text("Descargar", color = P.fg, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, modifier = Modifier.weight(1f))
                 Box(Modifier.tourTarget(vm, "dlgear").size(42.dp).clip(CircleShape).background(P.surface2).clickable { showSettings = true }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.Settings, "Opciones de descarga", tint = P.fg, modifier = Modifier.size(20.dp))
                 }
@@ -355,6 +467,8 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
                             modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
                         )
                     }
+                    if (Search.q.isEmpty()) Icon(Icons.Rounded.Mic, "Buscar por voz", tint = P.muted,
+                        modifier = Modifier.clip(CircleShape).clickable { voice() }.padding(10.dp).size(20.dp))
                     if (Search.q.isNotEmpty()) {
                         Icon(Icons.Rounded.Close, "Borrar", tint = P.muted,
                             modifier = Modifier.clip(CircleShape).clickable {
@@ -415,12 +529,12 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
             Search.searched && Search.results.isEmpty() -> item { Empty("Sin resultados", "Prueba con otro nombre o con el artista") }
             Search.results.isNotEmpty() -> {
                 item {
-                    Section("Resultados", Modifier.padding(top = 24.dp))
-                    Hint(when (Search.mode) {
-                        "albums" -> "Toca un álbum para ver sus canciones y bajarlo entero"
-                        "artists" -> "Toca un artista para ver sus canciones y álbumes"
-                        else -> "Toca una para escucharla antes de bajarla. El botón de pantalla abre su video"
-                    }, Modifier.padding(bottom = 6.dp))
+                    val n = Search.results.size
+                    val what = when (Search.mode) { "albums" -> if (n == 1) "álbum" else "álbumes"; "artists" -> if (n == 1) "artista" else "artistas"; else -> if (n == 1) "canción" else "canciones" }
+                    Row(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
+                        Text("Resultados", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                        Text("$n${if (Search.page?.more != null) "+" else ""} $what", color = P.muted, fontSize = 13.sp)
+                    }
                 }
                 val from = (Search.pg * PER_PAGE).coerceAtMost(((Search.results.size - 1) / PER_PAGE) * PER_PAGE)
                 val shown = Search.results.subList(from, (from + PER_PAGE).coerceAtMost(Search.results.size))
@@ -431,10 +545,10 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
                         onPrev = { goPage(from / PER_PAGE - 1) }, onNext = { goPage(from / PER_PAGE + 1) })
                 }
             }
-            else -> item { Idle { go(it) } }
+            else -> item { Column { Idle(vm) { go(it) } } }
         }
         item {
-            Text("Descarga solo música que tengas derecho a guardar. Cada persona es responsable del uso que le da.",
+            Text("Baja solo música que tengas derecho a guardar.",
                 color = P.muted.copy(alpha = 0.7f), fontSize = 11.5.sp, lineHeight = 15.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 32.dp, start = 12.dp, end = 12.dp))
         }
@@ -516,13 +630,19 @@ private fun DlSongRow(vm: MainVM, s: Song, onClick: () -> Unit, onLong: () -> Un
 /** Nada buscado y nada descargado: qué hacer y lo último que buscaste */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Idle(onPick: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 44.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun Idle(vm: MainVM, onPick: (String) -> Unit) {
+    // «Para ti»: lo arma tu propio gusto (lo que escuchas completo, favoritas y lo que importaste)
+    val tv by com.jdct.reproductor.data.Taste.version.collectAsState()
+    val top = remember(tv) { com.jdct.reproductor.data.Taste.topArtists(8) }
+    ImportBar(vm)
+    if (top.isNotEmpty()) ForYou(vm, top)
+    Moments(vm)
+    Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(76.dp).clip(CircleShape).background(P.surface2), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.Download, null, tint = P.fg, modifier = Modifier.size(34.dp))
         }
         Text("Busca tu música", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(top = 14.dp))
-        Text("Escribe una canción, un artista o pega un enlace de YouTube. Lo que bajes aparece en tu Biblioteca con portada y letra.",
+        Text("Escribe o di una canción o un artista, o pega un enlace de YouTube o de una lista de Spotify.",
             color = P.muted, fontSize = 13.5.sp, lineHeight = 19.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp, start = 16.dp, end = 16.dp))
         val hist = DlStore.history.take(6)
         if (hist.isNotEmpty()) {
@@ -530,6 +650,31 @@ private fun Idle(onPick: (String) -> Unit) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 hist.forEach { h -> TabChip(h, false) { onPick(h) } }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ForYou(vm: MainVM, top: List<String>) {
+    Column(Modifier.fillMaxWidth().padding(top = 22.dp)) {
+        Text("Para ti", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("Según lo que escuchas", color = P.muted, fontSize = 12.5.sp, modifier = Modifier.padding(bottom = 10.dp))
+        // la mezcla: un botón grande
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(P.surface2).clickable { vm.forYou() }.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(P.fg), contentAlignment = Alignment.Center) {
+                if (vm.forYouBusy == "mix") CircularProgressIndicator(color = P.bg, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                else Icon(Icons.Rounded.PlayArrow, null, tint = P.bg, modifier = Modifier.size(24.dp))
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text("Mezcla para ti", color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(top.take(3).joinToString(", ") + if (top.size > 3) " y más" else "", color = P.muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        // la radio de cada artista que te gusta
+        FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            top.forEach { a -> TabChip(if (vm.forYouBusy == a) "$a…" else a, false) { vm.forYou(a) } }
         }
     }
 }
@@ -551,7 +696,8 @@ private fun LazyListScope.itemRows(rows: List<YtItem>, act: DlActions, numbered:
             "album" -> GroupRow(r, round = false) { act.open(r) }
             "artist" -> GroupRow(r, round = true) { act.open(r) }
             else -> Box(if (i == 0 && vm != null) Modifier.tourTarget(vm, "dlresult") else Modifier) { ResultRow(r, Downloads.find(r.url), act.owned(r), if (numbered) i + 1 else null, act.isCur(r), act.playing(), act.loading(),
-                onPreview = { act.listen(r, rows, false) }, onLong = { act.menu(r) }, onDownload = { act.download(r) }, rows = rows) }
+                onPreview = { act.listen(r, rows, false) }, onLong = { act.menu(r) }, onDownload = { act.download(r) }, rows = rows,
+                act = act) }
         }
     }
 }
@@ -827,10 +973,12 @@ private fun GroupRow(r: YtItem, round: Boolean, onClick: () -> Unit) {
 
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-private fun ResultRow(r: YtItem, d: Dl?, have: Song?, num: Int?, on: Boolean, isPlaying: Boolean, isLoading: Boolean, onPreview: () -> Unit, onLong: () -> Unit, onDownload: () -> Unit, rows: List<YtItem> = listOf(r)) {
+private fun ResultRow(r: YtItem, d: Dl?, have: Song?, num: Int?, on: Boolean, isPlaying: Boolean, isLoading: Boolean, onPreview: () -> Unit, onLong: () -> Unit, onDownload: () -> Unit, rows: List<YtItem> = listOf(r), act: DlActions? = null) {
     val playing = on && isPlaying
+    val tv by com.jdct.reproductor.data.Taste.version.collectAsState()
+    val no = remember(tv, r.url) { com.jdct.reproductor.data.Taste.isNo(r.title, r.artist) }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (on) P.surface2 else Color.Transparent)
+        Modifier.fillMaxWidth().alpha(if (no && !on) 0.5f else 1f).clip(RoundedCornerShape(12.dp)).background(if (on) P.surface2 else Color.Transparent)
             .combinedClickable(onClick = onPreview, onLongClick = onLong).padding(vertical = 8.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -843,7 +991,7 @@ private fun ResultRow(r: YtItem, d: Dl?, have: Song?, num: Int?, on: Boolean, is
             }
         } else Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {
             Thumb(r.small ?: r.thumb, Modifier.fillMaxSize())
-            Box(Modifier.size(30.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+            if (on) Box(Modifier.size(30.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
                 if (on && isLoading) CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                 else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
             }
@@ -854,6 +1002,9 @@ private fun ResultRow(r: YtItem, d: Dl?, have: Song?, num: Int?, on: Boolean, is
                 if (have != null || d?.state == "done") {
                     Text("Ya la tienes", color = P.fg, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                         modifier = Modifier.padding(end = 6.dp).border(1.dp, P.line, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+                } else if (no) {
+                    Text("No te interesa", color = P.muted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        modifier = Modifier.padding(end = 6.dp).border(1.dp, P.line, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
                 } else if (d?.state == "error") {
                     Text("No se pudo", color = P.rose, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(end = 6.dp))
                 }
@@ -861,19 +1012,25 @@ private fun ResultRow(r: YtItem, d: Dl?, have: Song?, num: Int?, on: Boolean, is
                     color = P.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        // ver el video en línea (sin bajarlo)
-        val vctx = LocalContext.current
-        Box(Modifier.size(40.dp).clip(CircleShape).clickable {
-            // con toda la lista de resultados: en el video se pasa al siguiente o al anterior
-            val songs = rows.filter { it.kind == "song" }.ifEmpty { listOf(r) }
-            vctx.startActivity(android.content.Intent(vctx, com.jdct.reproductor.VideoActivity::class.java)
-                .putStringArrayListExtra("ytqs", ArrayList(songs.map { videoQuery(it.title, it.artist) }))
-                .putStringArrayListExtra("titles", ArrayList(songs.map { it.title }))
-                // la versión de la canción (YouTube Music): plan B si el video tiene restricción de edad
-                .putStringArrayListExtra("songs", ArrayList(songs.map { it.url }))
-                .putExtra("index", songs.indexOf(r).coerceAtLeast(0)))
-        }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.SmartDisplay, "Ver el video", tint = P.muted, modifier = Modifier.size(22.dp))
+        // tres puntos: menú corto (me gusta, no me interesa, video, biblioteca); el completo en «Más opciones»
+        if (act != null) Box {
+            var open by remember { mutableStateOf(false) }
+            Box(Modifier.size(40.dp).clip(CircleShape).clickable { open = true }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.MoreVert, "Opciones de «${r.title}»", tint = P.muted, modifier = Modifier.size(22.dp))
+            }
+            DropdownMenu(open, { open = false }, containerColor = P.surface2) {
+                @Composable fun Opt(icon: androidx.compose.ui.graphics.vector.ImageVector, t: String, on: () -> Unit) =
+                    DropdownMenuItem(text = { Text(t, color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp) },
+                        leadingIcon = { Icon(icon, null, tint = P.fg, modifier = Modifier.size(20.dp)) }, onClick = { open = false; on() })
+                val fav = remember(open) { act.isFav(r) }
+                Opt(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (fav) "Ya no me gusta" else "Me gusta") { act.toggleFav(r) }
+                if (have == null && d?.state != "done")
+                    Opt(if (no) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt, if (no) "Quitar «No me interesa»" else "No me interesa") { act.no(r) }
+                Opt(Icons.Rounded.SmartDisplay, "Ver el video") { act.video(r) }
+                val lib = remember(open) { act.inLib(r) }
+                if (lib != null) Opt(if (lib) Icons.Rounded.LibraryAddCheck else Icons.Rounded.LibraryAdd, if (lib) "Quitar de mi biblioteca" else "Agregar a mi biblioteca") { act.toggleLib(r) }
+                Opt(Icons.Rounded.MoreHoriz, "Más opciones") { onLong() }
+            }
         }
         Box(Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onDownload), contentAlignment = Alignment.Center) {
             when {

@@ -1001,7 +1001,7 @@ fun TourOverlay(vm: MainVM, d: Data) {
 @Composable
 private fun OnbInternet() {
     val O = com.jdct.reproductor.data.Online
-    OnbHead("Música de internet", "En «Descargar» buscas cualquier canción y la escuchas sin bajarla. No ocupa espacio en tu teléfono.")
+    OnbHead("Música de internet", "En «Descargar» buscas cualquier canción y la escuchas sin bajarla.")
     OnbToggle("Solo con Wi-Fi", "Con datos móviles no suena nada de internet", O.wifiOnly) { O.useWifiOnly(!O.wifiOnly) }
     OnbToggle("Ahorro de datos", "Con datos móviles usa menos calidad para gastar menos", O.saver) { O.useSaver(!O.saver) }
     Text("Sin internet, las canciones en línea se ven en gris y se saltan. Para oírlas siempre, bájalas con la flecha. Lo cambias en Ajustes › Música en línea.",

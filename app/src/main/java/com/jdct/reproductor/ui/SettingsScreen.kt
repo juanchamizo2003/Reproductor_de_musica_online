@@ -2,6 +2,12 @@
 package com.jdct.reproductor.ui
 
 import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Wallpaper
@@ -33,6 +39,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -187,7 +195,11 @@ fun SettingsScreen(vm: MainVM, d: Data) {
             GroupDivider()
             SetRow(Icons.Rounded.Timer, "Temporizador de suspensión", "Al final la música baja poco a poco", value = Sleep.label() ?: "Apagado", chevron = true) { vm.sheet = Sheet.Timer }
             GroupDivider()
-            SetRow(Icons.Rounded.DirectionsCar, "Modo carro", "Botones gigantes y letra grande para usar sin mirar", chevron = true) { vm.carMode = true }
+            SetRow(Icons.Rounded.DirectionsCar, "Modo carro", "Botones gigantes y letra grande para usar sin mirar. También funciona con Android Auto", chevron = true) { vm.carMode = true }
+            GroupDivider()
+            SetRow(Icons.Rounded.Alarm, "Despertador con música", "Te despierta con tu música, empezando bajito", if (com.jdct.reproductor.data.Extras.alarmOn) com.jdct.reproductor.data.Extras.alarmLabel() else "Apagado", chevron = true) { vm.sheet = Sheet.Alarm }
+            GroupDivider()
+            SetRow(Icons.Rounded.History, "Historial", "Lo que escuchaste, día por día", chevron = true) { vm.openPage("history") }
             GroupDivider()
             SwitchRow(Icons.Rounded.Bookmark, "Recordar dónde quedé en audios largos", "En audios de más de 10 minutos (podcasts, audiolibros) sigue desde donde lo dejaste", st.resumeLong) { v -> Store.updateSettings { it.copy(resumeLong = v) } }
             GroupDivider()
@@ -288,6 +300,8 @@ fun SettingsScreen(vm: MainVM, d: Data) {
             GroupDivider()
             SetRow(Icons.Rounded.Search, if (vm.lyrBatch != null) "Buscando letras… (toca para detener)" else "Buscar letras de toda mi música",
                 "Revisa todas las canciones sin letra y guarda las que encuentre con seguridad (necesita internet)", vm.lyrBatch, chevron = vm.lyrBatch == null) { vm.findAllLyrics(d.lib) }
+            GroupDivider()
+            CoverRepairRow(vm, d)
         }
         SectionTitle("Compartir letras")
         Group {
@@ -297,6 +311,10 @@ fun SettingsScreen(vm: MainVM, d: Data) {
             GroupDivider()
             SetRow(Icons.Rounded.Download, "Recibir letra", "Escanea el QR o abre el archivo: la app busca sola la canción", chevron = true) { vm.sheet = Sheet.LyrRecv }
         }
+        SectionTitle("Tus gustos")
+        Group { SetRow(Icons.Rounded.EmojiEvents, "Tu año en música", "Tus canciones y artistas más escuchados del año, para compartir", chevron = true) { vm.sheet = Sheet.Year } }
+        Box(Modifier.height(10.dp))
+        TasteGroup(vm)
         SectionTitle("Copia de seguridad")
         Group {
             SetRow(Icons.Rounded.Save, "Guardar copia", "Favoritas, listas, letras, portadas, fondos, diseños y ajustes en un archivo", chevron = true) { vm.exportRequest = true }
@@ -311,6 +329,14 @@ fun SettingsScreen(vm: MainVM, d: Data) {
             Box(Modifier.tourTarget(vm, "about")) {
                 SetRow(Icons.Rounded.Info, "Acerca de", "Versión y creador de la app", appVersion(ctx), chevron = true) { vm.openPage("about") }
             }
+            GroupDivider()
+            val upd = com.jdct.reproductor.data.Extras.update
+            SetRow(Icons.Rounded.SystemUpdate, if (upd != null) "Actualizar a la versión ${upd.version}" else "Buscar actualizaciones",
+                if (upd != null) "Hay una versión nueva: se instala encima sin borrar nada" else "Revisa si salió una versión nueva", chevron = true) { vm.sheet = Sheet.Update }
+            GroupDivider()
+            val errs = remember(vm.sheet) { com.jdct.reproductor.data.Extras.errorCount() }
+            SetRow(Icons.Rounded.BugReport, "Enviar registro de errores", "Si algo falló, envíalo por WhatsApp o correo para arreglarlo. No lleva tus canciones ni datos personales",
+                if (errs > 0) errs.toString() else "Sin errores", chevron = true) { com.jdct.reproductor.data.Extras.shareLog(ctx) }
             // (la bienvenida está dentro de «Aprende a usar»)
         }
         Box(Modifier.height(24.dp))
@@ -329,7 +355,7 @@ fun PageHost(vm: MainVM, d: Data, shown: String? = null) {
     if (page == "pfx") { PfxEditor(vm, d); return }
     val title = when (page) {
         "filters" -> "Filtros"; "ocultos" -> "Ocultos"; "folders" -> "Carpetas"; "hidden" -> "Quitadas del reproductor"
-        "eq" -> "Ecualizador"; "queue" -> "Cola de reproducción"; "widget" -> "Widget"; "whatsapp" -> "Buscar en WhatsApp"; "names" -> "Nombres para arreglar"; "about" -> "Acerca de"; "pfx" -> "Personalizar reproductor"; "lyr" -> "Letra"; else -> ""
+        "eq" -> "Ecualizador"; "queue" -> "Cola de reproducción"; "history" -> "Historial"; "widget" -> "Widget"; "whatsapp" -> "Buscar en WhatsApp"; "names" -> "Nombres para arreglar"; "about" -> "Acerca de"; "pfx" -> "Personalizar reproductor"; "lyr" -> "Letra"; else -> ""
     }
     Column(Modifier.fillMaxSize().background(P.bg).clickable(enabled = false) {}.statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -351,10 +377,11 @@ fun PageHost(vm: MainVM, d: Data, shown: String? = null) {
                 "whatsapp" -> WhatsAppPage(vm, d)
                 "names" -> NamesPage(vm, d)
                 "about" -> AboutPage(vm, d)
+                "history" -> HistoryPage(vm, d)
             }
         }
         // listas largas (cola, WhatsApp, ocultos, quitadas): barra rápida y botones al principio / al final
-        if (page in setOf("queue", "whatsapp", "ocultos", "hidden", "names"))
+        if (page in setOf("queue", "whatsapp", "ocultos", "hidden", "names", "history"))
             FastScroll(pageScroll.ctl(), top = 8.dp, bottom = if (page == "names") 150.dp else 8.dp, long = if (page == "queue") vm.queue.size >= 15 else true)
         // nombres: elegir y aplicar siempre a la mano, abajo
         if (page == "names") NamesBar(vm, d, Modifier.align(Alignment.BottomCenter))
@@ -537,7 +564,7 @@ private fun EqPage(d: Data) {
 }
 
 @Composable
-private fun QueuePage(vm: MainVM, d: Data) {
+internal fun QueuePage(vm: MainVM, d: Data) {
     val cur = vm.curId?.let { d.byId[it] }
     if (cur == null) { Empty("No hay nada sonando", "Elige una canción para empezar."); return }
     // Una sola lista con TODA la cola, siempre completa: lo que ya sonó (un poco apagado), la que suena (marcada) y lo que sigue.
@@ -560,8 +587,23 @@ private fun QueuePage(vm: MainVM, d: Data) {
         }
         dragK = -1; dragDy = 0f
     }
-    Text("${items.size} canciones · ${items.indexOfFirst { it.index == vm.curIndex } + 1} de ${items.size}", color = P.muted, fontSize = 12.5.sp,
-        fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 8.dp))
+    // al ver la cola se preparan las direcciones de las que vienen (un pedido chico cada una): tocar una arranca rápido
+    val qctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(vm.curIndex) {
+        val O = com.jdct.reproductor.data.Online
+        if (O.lowQuality(qctx)) return@LaunchedEffect
+        items.filter { it.index > vm.curIndex && O.isOnline(it.value) }.take(12).forEach { (_, id) ->
+            val u = O.url(id) ?: return@forEach
+            com.jdct.reproductor.playback.OnlineSource.prefetch(qctx, android.net.Uri.parse("${O.SCHEME}://v/${O.videoId(u)}"))
+        }
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("${items.size} canciones · ${items.indexOfFirst { it.index == vm.curIndex } + 1} de ${items.size}", color = P.muted, fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 6.dp, top = 6.dp, bottom = 8.dp))
+        // la cola entera queda como una lista para después
+        Text("Guardar como lista", color = P.fg, fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(P.surface2).clickable { vm.sheet = Sheet.NewList(items.map { it.value }) }.padding(horizontal = 10.dp, vertical = 6.dp))
+    }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(P.surface).padding(horizontal = 6.dp, vertical = 4.dp)) {
         items.forEachIndexed { k, (qi, id) ->
             val s = d.byId.getValue(id)
@@ -594,15 +636,29 @@ private fun QueuePage(vm: MainVM, d: Data) {
                     .padding(start = 6.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(Modifier.weight(1f).alpha(if (past && !dragging) 0.55f else 1f).clickable(enabled = !now) { vm.queueJump(qi) },
+                // tocar la que suena la pausa o la sigue (como en el resto de la app); otra, salta a esa
+                Row(Modifier.weight(1f).alpha(if (past && !dragging) 0.55f else 1f).clickable { if (now) vm.toggle { emptyList() } else vm.queueJump(qi) },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Cover(s, Modifier.size(42.dp), radius = 9.dp, textSize = 13.sp)
+                    Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                        Cover(s, Modifier.fillMaxSize(), radius = 9.dp, textSize = 13.sp)
+                        // en la portada: barritas si suena, play si está en pausa
+                        if (now) Box(Modifier.fillMaxSize().clip(RoundedCornerShape(9.dp)).background(Color.Black.copy(alpha = 0.5f)), contentAlignment = Alignment.Center) {
+                            if (vm.isPlaying) EqBars(true) else Icon(Icons.Rounded.PlayArrow, "En pausa: toca para seguir", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(s.title, color = if (now) P.rose else P.fg, fontWeight = if (now) FontWeight.Bold else FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("${s.artist} · ${fmtTime(s.durationMs)}", color = P.muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (now) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { EqBars(vm.isPlaying) }
+                // la que suena: «Me gusta» en vez de quitar (quitar la que suena no tiene sentido); enseña a tus gustos
+                if (now) {
+                    val favs by Store.favorites.collectAsState()
+                    val fav = id in favs
+                    IconButton(onClick = { Store.toggleFav(id); vm.toast(if (fav) "Quitada de favoritas" else "Te gusta: agregada a favoritas") }) {
+                        Icon(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, if (fav) "Quitar de favoritas" else "Me gusta", tint = if (fav) P.rose else P.muted)
+                    }
+                }
                 else IconButton(onClick = { vm.queueRemove(qi); vm.toast("«${s.title}» quitada de la cola") }) { Icon(Icons.Rounded.Close, "Quitar de la cola", tint = P.muted) }
                 Box(
                     Modifier.size(44.dp).pointerInput(qi) {
@@ -618,7 +674,7 @@ private fun QueuePage(vm: MainVM, d: Data) {
             }
         }
     }
-    Hint("Toca una canción para escucharla. Arrastra las tres líneas para moverla.", Modifier.padding(6.dp, 12.dp))
+    Hint("Toca una canción para escucharla; la que suena, para pausarla. Arrastra las tres líneas para moverla.", Modifier.padding(6.dp, 12.dp))
 }
 
 @Composable
@@ -865,32 +921,26 @@ private fun OnlineGroup(vm: MainVM) {
     LaunchedEffect(Unit) { used = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.playback.OnlineSource.usedBytes(ctx) } }
     val startMb = remember { O.cacheMb }
     Group {
-        SwitchRow(Icons.Rounded.Wifi, "Solo con Wi-Fi", if (O.cacheMb == 0) "Con datos móviles la música en línea no suena: así no gasta tus datos" else "Con datos móviles solo suena lo que ya escuchaste (lo que está en el espacio temporal)", O.wifiOnly) { O.useWifiOnly(it) }
+        SwitchRow(Icons.Rounded.Wifi, "Solo con Wi-Fi", "Con datos móviles solo suena lo que ya escuchaste hace poco (lo que está en el espacio temporal)", O.wifiOnly) { O.useWifiOnly(it) }
         GroupDivider()
-        SwitchRow(Icons.Rounded.DataUsage, "Ahorro de datos", "Con datos móviles usa la calidad más baja: gasta unas 3 veces menos", O.saver) { O.useSaver(it) }
+        SwitchRow(Icons.Rounded.DataUsage, "Ahorro de datos", "Con datos móviles: audio liviano, carga solo lo necesario y portadas chicas. Gasta unas 4 veces menos", O.saver) { O.useSaver(it) }
         GroupDivider()
         SwitchRow(Icons.Rounded.Radio, "Seguir sonando", "Al terminar la cola en línea, agrega más canciones del mismo artista", O.radio) { O.useRadio(it) }
         GroupDivider()
+        val E = com.jdct.reproductor.data.Extras
+        val ready = remember(used, E.autoSave) { offlineReady(ctx) }
+        SwitchRow(Icons.Rounded.CloudDownload, "Guardar mi biblioteca para escuchar sin internet",
+            "Con Wi-Fi guarda completas tus favoritas y tu biblioteca en línea, sin gastar datos" + (if (ready.second > 0) " · ${ready.first} de ${ready.second} listas" else "") +
+                (if (O.cacheMb == 0) ". Necesita un espacio temporal de 500 MB o más" else ""), E.autoSave) { E.useAutoSave(it); if (it) vm.saveOffline() }
+        GroupDivider()
         SetRow(Icons.Rounded.Storage, "Espacio temporal",
-            if (O.cacheMb == 0) "Apagado: la música en línea no guarda nada en el teléfono. Solo suena con internet y, si repites una canción, vuelve a gastar datos."
-            else "Lo que escuchas en línea se guarda aquí para no gastar datos si lo repites (y suena sin internet). Cuando se llena se borra lo más viejo." +
-                if (O.cacheMb != startMb && startMb != 0) " El tamaño nuevo se aplica al volver a abrir la app." else "",
-            value = if (used < 0) "…" else if (O.cacheMb == 0) (if (used > 0) fmtMb(used) else "Nada") else fmtMb(used) + " de ${if (O.cacheMb >= 1000) "1 GB" else "${O.cacheMb} MB"}")
-        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(0, 100, 200, 500, 1000).forEach { mb ->
-                val on = O.cacheMb == mb
-                Text(when { mb == 0 -> "Nada"; mb >= 1000 -> "1 GB"; else -> "$mb MB" }, color = if (on) P.bg else P.fg, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
-                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(50)).background(if (on) P.fg else P.surface2)
-                        .clickable {
-                            O.useCacheMb(mb)
-                            // «Nada»: se borra al momento lo que hubiera guardado
-                            if (mb == 0) scope.launch {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.playback.OnlineSource.clear(ctx) }
-                                used = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.playback.OnlineSource.usedBytes(ctx) }
-                            }
-                        }.padding(vertical = 8.dp))
-            }
-        }
+            (if (O.lowSpace) "Tu teléfono tiene poco espacio: casi no se puede guardar lo que escuchas, así que al repetir una canción tendrá que cargar otra vez y gastar datos. Libera espacio para que suene al instante. "
+            else "") +
+            (if (O.cacheMb == 0) "Recientes: guarda solo las últimas canciones que escuchaste (unas 15). Si retrocedes o las repites, suenan al instante y no gastan datos."
+            else "Lo que escuchas en línea se guarda aquí: si lo repites suena al instante, sin gastar datos (y también sin internet). Cuando se llena se borra lo más viejo.") +
+                if (O.cacheMb != startMb) " El tamaño nuevo se aplica al volver a abrir la app." else "",
+            value = if (used < 0) "…" else fmtMb(used) + " de ${cacheLabel(O.cacheMb)}")
+        CacheChooser(Modifier.padding(bottom = 12.dp))
         GroupDivider()
         SetRow(Icons.Rounded.DeleteSweep, "Vaciar el espacio temporal", "No borra tus favoritas ni tus listas", enabled = used != 0L) {
             scope.launch {
@@ -902,4 +952,103 @@ private fun OnlineGroup(vm: MainVM) {
     }
 }
 
+/** Tamaños ya listos del espacio temporal (0 = «Recientes») */
+val CACHE_PRESETS = listOf(0, 500, 1000, 2000)
+
+/**
+ * Elegir cuánto guardar de lo que se escucha: opciones listas y «Otro» con una barra para el tamaño exacto
+ * (hasta lo que el teléfono tiene libre, dejando 1 GB). Se usa en la guía de Descargar y en Ajustes.
+ */
+@Composable
+fun CacheChooser(modifier: Modifier = Modifier) {
+    val O = com.jdct.reproductor.data.Online
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val freeMb = remember { (runCatching { ctx.cacheDir.usableSpace }.getOrDefault(0L) / 1_048_576L).toInt() }
+    // hasta 10 GB, sin pasar de lo libre menos 1 GB (y con al menos 500 MB de recorrido)
+    val maxMb = ((freeMb - 1000).coerceIn(500, 10_000) / 100) * 100
+    var custom by remember { mutableStateOf(O.cacheMb !in CACHE_PRESETS) }
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (CACHE_PRESETS.map { it to (if (it == 0) "Recientes" else cacheLabel(it)) } + (-1 to "Otro")).forEach { (mb, label) ->
+                val on = if (mb == -1) custom else !custom && O.cacheMb == mb
+                Text(label, color = if (on) P.bg else P.fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
+                    modifier = Modifier.weight(if (mb == 0) 1.45f else 1f).clip(RoundedCornerShape(50)).background(if (on) P.fg else P.surface2)
+                        .clickable {
+                            if (mb == -1) { custom = true; if (O.cacheMb in CACHE_PRESETS) O.useCacheMb(1500.coerceAtMost(maxMb)) }
+                            else { custom = false; O.useCacheMb(mb) }
+                        }.padding(vertical = 8.dp))
+            }
+        }
+        if (custom) {
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Slider(
+                    value = O.cacheMb.coerceIn(100, maxMb).toFloat(), onValueChange = { O.useCacheMb(((it / 100).roundToInt() * 100).coerceIn(100, maxMb)) },
+                    valueRange = 100f..maxMb.toFloat(), modifier = Modifier.weight(1f),
+                    colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = P.fg, activeTrackColor = P.fg, inactiveTrackColor = P.surface2))
+                Text(cacheLabel(O.cacheMb), color = P.fg, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp).width(64.dp), textAlign = TextAlign.End)
+            }
+        }
+        val freeTxt = if (freeMb >= 1000) String.format(java.util.Locale("es", "CO"), "%.1f GB", freeMb / 1000.0) else "$freeMb MB"
+        Text(if (freeMb < 2000) "Solo $freeTxt libres: con poco espacio las canciones tendrán que cargar otra vez" else "$freeTxt libres · 1 GB ≈ 250 canciones",
+            color = if (freeMb < 2000) P.rose else P.muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+/** 0 → «Recientes» (60 MB); 1000 → «1 GB»; 2000 → «2 GB» */
+fun cacheLabel(mb: Int) = when {
+    mb == 0 -> "${com.jdct.reproductor.playback.OnlineSource.RECENT_MB} MB"
+    mb >= 1000 -> if (mb % 1000 == 0) "${mb / 1000} GB" else String.format(java.util.Locale("es", "CO"), "%.1f GB", mb / 1000.0)
+    else -> "$mb MB"
+}
+
 private fun fmtMb(b: Long) = if (b < 1024 * 1024) "0 MB" else String.format(java.util.Locale("es", "CO"), "%.0f MB", b / 1048576.0)
+
+
+/** Lo que el algoritmo aprendió de ti, traer tu historial de YouTube o Spotify y empezar de cero */
+@Composable
+private fun TasteGroup(vm: MainVM) {
+    val T = com.jdct.reproductor.data.Taste
+    val tv by T.version.collectAsState()
+    val (songs, artists, no) = remember(tv) { T.summary() }
+    val top = remember(tv) { T.topArtists(5) }
+    var help by remember { mutableStateOf(false) }
+    var ask by remember { mutableStateOf(false) }
+    Group {
+        SetRow(Icons.Rounded.Favorite, if (top.isEmpty()) "Aún aprendiendo" else "Te gusta: " + top.joinToString(", "),
+            if (songs == 0) "Escucha canciones completas, marca favoritas o usa «No me interesa»: la radio y «Para ti» se van ajustando"
+            else "$songs canciones y $artists artistas aprendidos" + if (no > 0) " · $no que no te interesan" else "")
+        GroupDivider()
+        SetRow(Icons.Rounded.Download, "Traer mi historial de YouTube o Spotify", "Así la app ya sabe qué te gusta (sin iniciar sesión)", chevron = true) { help = true }
+        if (songs > 0 || no > 0) {
+            GroupDivider()
+            SetRow(Icons.Rounded.Refresh, "Empezar de cero", "Borra lo aprendido y los «No me interesa»", chevron = true) { ask = true }
+        }
+    }
+    Hint("Se guarda en tu teléfono y en la copia de seguridad (la tuya y la de Google), así no se pierde al cambiar de celular.", Modifier.padding(start = 6.dp, top = 6.dp))
+    if (help) androidx.compose.ui.window.Dialog(onDismissRequest = { help = false }) {
+        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(P.surface).padding(20.dp)) {
+            Text("Traer tu historial", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("YouTube / YouTube Music", color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 14.dp))
+            Text("1. Entra a takeout.google.com\n2. Deja marcado solo «YouTube y YouTube Music» y en «Todos los datos de YouTube incluidos» elige solo «historial»\n3. Crea la exportación y descarga el .zip",
+                color = P.muted, fontSize = 13.sp, lineHeight = 19.sp)
+            Text("Spotify", color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.padding(top = 12.dp))
+            Text("1. En spotify.com › Cuenta › Privacidad, pide «Descargar tus datos»\n2. Te llega un correo con el .zip (puede tardar unos días)",
+                color = P.muted, fontSize = 13.sp, lineHeight = 19.sp)
+            Text("Luego elige aquí el .zip (o el archivo de historial que viene adentro).", color = P.muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 12.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.End) {
+                Text("Cancelar", color = P.muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { help = false }.padding(12.dp))
+                Text("Elegir archivo", color = P.fg, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { help = false; vm.tasteRequest = true }.padding(12.dp))
+            }
+        }
+    }
+    if (ask) androidx.compose.ui.window.Dialog(onDismissRequest = { ask = false }) {
+        Column(Modifier.clip(RoundedCornerShape(20.dp)).background(P.surface).padding(20.dp)) {
+            Text("¿Empezar de cero?", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("Se borra lo que la app aprendió de lo que escuchas. Tu música, favoritas y listas no se tocan.", color = P.muted, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.End) {
+                Text("Cancelar", color = P.muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { ask = false }.padding(12.dp))
+                Text("Borrar", color = P.rose, fontWeight = FontWeight.Bold, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { ask = false; T.clear(); vm.toast("Listo: empieza a aprender de nuevo") }.padding(12.dp))
+            }
+        }
+    }
+}

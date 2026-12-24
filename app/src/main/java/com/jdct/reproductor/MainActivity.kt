@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -107,6 +108,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // tableta: también se usa acostada (en el celular sigue siempre vertical)
+        if (resources.configuration.smallestScreenWidthDp >= 600) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         handle(intent)
         setContent {
             val st by Store.settings.collectAsState()
@@ -151,8 +154,11 @@ private fun AppRoot(vm: MainVM) {
     val ctx = LocalContext.current
     var granted by remember { mutableStateOf(hasAudioPermission(ctx)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = hasAudioPermission(ctx) }
-    Box(Modifier.fillMaxSize().background(P.bg)) {
-        if (!granted) PermissionScreen { granted = hasAudioPermission(ctx) } else MainContent(vm)
+    // en pantallas anchas (tableta, acostada) el contenido va centrado con un ancho cómodo
+    Box(Modifier.fillMaxSize().background(P.bg), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().widthIn(max = 760.dp)) {
+            if (!granted) PermissionScreen { granted = hasAudioPermission(ctx) } else MainContent(vm)
+        }
     }
 }
 
@@ -386,6 +392,20 @@ private fun MainContent(vm: MainVM) {
         if (!vm.importRequest) return@LaunchedEffect
         vm.importRequest = false
         importLauncher.launch(arrayOf("*/*"))
+    }
+    // tus gustos: historial de YouTube (Google Takeout) o de Spotify
+    val tasteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            vm.toast("Leyendo tu historial…")
+            runCatching { withContext(Dispatchers.IO) { com.jdct.reproductor.data.Taste.importHistory(ctx, uri) } }
+                .onSuccess { vm.toast("Listo: aprendí de $it reproducciones. Mira «Para ti» en Descargar") }
+                .onFailure { vm.toast(it.message ?: "No se pudo leer ese archivo") }
+        }
+    }
+    LaunchedEffect(vm.tasteRequest) {
+        if (!vm.tasteRequest) return@LaunchedEffect
+        vm.tasteRequest = false
+        tasteLauncher.launch(arrayOf("*/*"))
     }
 
     // ---------- diseño según la hora ----------

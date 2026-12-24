@@ -47,6 +47,10 @@ object Store {
         prefs = ctx.getSharedPreferences("player", Context.MODE_PRIVATE)
         if (file.exists()) runCatching { fromJson(JSONObject(file.readText())) }
         Online.init(ctx)
+        Taste.init(ctx)
+        Extras.init(ctx)
+        // celular con poca memoria: empieza con el reproductor «Simple» (se puede cambiar en Ajustes)
+        if (Extras.lowRam && !settings.value.onboarded && settings.value.playerStyle == "inter") settings.update { it.copy(playerStyle = "simple") }
         scope.launch {
             merge(favorites, hidden, allowed, playlists, overrides, recent, plays, olib, settings)
                 .debounce(500)
@@ -57,7 +61,11 @@ object Store {
     // ---------- acciones ----------
     fun toggleFav(id: Long) {
         favorites.update { if (id in it) it - id else it + id }
-        if (id in favorites.value) addToLib(listOf(id))
+        if (id in favorites.value) {
+            addToLib(listOf(id))
+            // a tus gustos: una favorita pesa como varias escuchadas completas
+            Library.byId(id)?.let { Taste.rememberName(it.artist); Taste.liked(it.title, it.artist) }
+        }
     }
     /** Al agregar una en línea a favoritas o a una lista, entra sola a la biblioteca */
     fun addToLib(ids: Collection<Long>) { val on = ids.filter { Online.isOnline(it) }; if (on.isNotEmpty()) olib.update { it + on } }
@@ -213,7 +221,7 @@ object Store {
         put("bgPlay", s.bgPlay); put("resume", s.resume); put("theme", s.theme)
         put("eqOn", s.eqOn); put("eqPreset", s.eqPreset); put("eqBands", JSONArray(s.eqBands))
         put("bass", s.bass); put("virt", s.virt); put("xfade", s.xfade); put("xfadeSec", s.xfadeSec)
-        put("normVol", s.normVol); put("hpPause", s.hpPause); put("hpResume", s.hpResume)
+        put("normVol", s.normVol); put("hpPause2", s.hpPause); put("hpResume", s.hpResume)
         put("speed", s.speed.toDouble()); put("sortKey", s.sortKey); put("sortDesc", s.sortDesc)
         put("batteryAsked", s.batteryAsked); put("battDenied", s.battDenied)
         put("hideWhatsApp", s.hideWhatsApp)
@@ -296,7 +304,7 @@ object Store {
             bass = o.optInt("bass", d.bass), virt = o.optInt("virt", d.virt),
             xfade = o.optBoolean("xfade", d.xfade), xfadeSec = o.optInt("xfadeSec", d.xfadeSec),
             normVol = o.optBoolean("normVol", d.normVol),
-            hpPause = o.optBoolean("hpPause", d.hpPause), hpResume = o.optBoolean("hpResume", d.hpResume),
+            hpPause = o.optBoolean("hpPause2", d.hpPause), hpResume = o.optBoolean("hpResume", d.hpResume),
             speed = o.optDouble("speed", 1.0).toFloat(),
             sortKey = o.optString("sortKey", d.sortKey), sortDesc = o.optBoolean("sortDesc", d.sortDesc),
             batteryAsked = o.optBoolean("batteryAsked", d.batteryAsked), battDenied = o.optInt("battDenied", 0),

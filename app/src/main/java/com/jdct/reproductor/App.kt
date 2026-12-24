@@ -22,6 +22,8 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
+        // el despertador vuelve a quedar programado (por si se actualizó la app)
+        runCatching { com.jdct.reproductor.data.Extras.schedule(this) }
         // descargas: preferencias, lista guardada y canciones ya bajadas
         com.jdct.reproductor.data.Downloads.load(this)
         // la música aparece al instante (lista guardada) y la búsqueda empieza ya, sin esperar a la pantalla

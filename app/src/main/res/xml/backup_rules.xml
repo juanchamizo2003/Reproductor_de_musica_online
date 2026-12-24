@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copia automática de Android (Android 11 o menos): tus gustos, favoritas/listas/ajustes y las guardadas en línea -->
+<full-backup-content>
+    <include domain="file" path="gustos.json" />
+    <include domain="file" path="state.json" />
+    <include domain="sharedpref" path="en_linea.xml" />
+</full-backup-content>
