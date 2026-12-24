@@ -1161,7 +1161,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 val ids = com.jdct.reproductor.data.Online.registerAll(found.distinctBy { it.url })
                 val pl = Store.newPlaylist(name, ids)
                 pages.clear(); playerOpen = false; screen = "library"; tab = "lists"; group = "list" to pl.id.toString()
-                toast("Lista «$name»: ${ids.size} de ${tracks.size} canciones", "Escuchar") { playIds(ids, ids.first()) }
+                toast("Lista creada: ${ids.size} canciones", "Escuchar") { playIds(ids, ids.first()) }
             } finally { importBusy = null }
         }
     }

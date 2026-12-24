@@ -518,6 +518,8 @@ class PlaybackService : MediaLibraryService() {
             }
             alarmAt = System.currentTimeMillis()
             exo.volume = 0.06f
+            // la cola puede estar cargada pero sin preparar (se restauró al abrir la app): así no sonaría
+            if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) exo.prepare()
             exo.play()
         } catch (e: Throwable) {
             com.jdct.reproductor.data.Extras.log("Despertador", e)

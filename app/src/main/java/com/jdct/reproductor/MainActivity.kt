@@ -512,18 +512,19 @@ private fun MainContent(vm: MainVM) {
             }.apply { targetContentZIndex = if (forward || initialState == null) 1f else 0f }
         }, label = "paginas") { pk -> if (pk != null) PageHost(vm, data, pk) }
         // Avisos arriba y breves; fondo casi sólido para que no se mezclen con el título de abajo
-        SnackbarHost(vm.snack, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp, start = 24.dp, end = 24.dp)) {
-            val shape = androidx.compose.foundation.shape.RoundedCornerShape(50)
+        SnackbarHost(vm.snack, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp, start = 16.dp, end = 16.dp)) {
+            // tarjeta compacta (no una píldora gigante): esquinas suaves, letra chica, el botón a la derecha
+            val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
             Row(
-                Modifier.shadow(10.dp, shape).clip(shape).background(androidx.compose.ui.graphics.Color(0xF51A1722))
-                    .border(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.10f), shape)
-                    .padding(start = 16.dp, end = if (it.visuals.actionLabel != null) 6.dp else 16.dp, top = 9.dp, bottom = 9.dp),
+                Modifier.widthIn(max = 460.dp).shadow(6.dp, shape).clip(shape).background(androidx.compose.ui.graphics.Color(0xF2202020))
+                    .padding(start = 14.dp, end = if (it.visuals.actionLabel != null) 4.dp else 14.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(it.visuals.message, color = androidx.compose.ui.graphics.Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                Text(it.visuals.message, color = androidx.compose.ui.graphics.Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp,
+                    maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 it.visuals.actionLabel?.let { a ->
-                    Text(a, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp,
-                        modifier = Modifier.padding(start = 10.dp).clip(shape).clickable { it.performAction() }.padding(horizontal = 10.dp, vertical = 4.dp))
+                    Text(a, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 8.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).clickable { it.performAction() }.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
         }

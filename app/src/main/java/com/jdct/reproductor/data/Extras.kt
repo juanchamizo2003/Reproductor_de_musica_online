@@ -276,12 +276,13 @@ object Extras {
     fun useAutoSave(v: Boolean) { autoSave = v; prefs.edit().putBoolean("autoSave", v).apply() }
 
     // ================= importar de Spotify =================
-    fun isSpotify(link: String) = Regex("""https?://open\.spotify\.com/(intl-[a-z]+/)?(playlist|album|track)/[A-Za-z0-9]+""").containsMatchIn(link)
+    fun isSpotify(link: String) = Regex("""https?://open\.spotify\.com/(intl-[a-z]+/)?(playlist|album|track)/[A-Za-z0-9]+""", RegexOption.IGNORE_CASE).containsMatchIn(link.trim())
 
     /** Nombre y canciones (título, artista) de una lista, álbum o canción de Spotify, desde su página pública (sin cuenta) */
     suspend fun spotify(link: String): Pair<String, List<Pair<String, String>>> = withContext(Dispatchers.IO) {
-        val m = Regex("""open\.spotify\.com/(?:intl-[a-z]+/)?(playlist|album|track)/([A-Za-z0-9]+)""").find(link) ?: error("Enlace no válido")
-        val (kind, id) = m.destructured
+        val m = Regex("""open\.spotify\.com/(?:intl-[a-z]+/)?(playlist|album|track)/([A-Za-z0-9]+)""", RegexOption.IGNORE_CASE).find(link) ?: error("Enlace no válido")
+        val (k0, id) = m.destructured
+        val kind = k0.lowercase()
         val c = URL("https://open.spotify.com/embed/$kind/$id").openConnection() as HttpURLConnection
         c.connectTimeout = 10_000; c.readTimeout = 15_000
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
