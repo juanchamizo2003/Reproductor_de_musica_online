@@ -157,23 +157,41 @@ object Extras {
         return false
     }
 
+    /** La última revisión no pudo hablar con GitHub (sin internet o GitHub no respondió) */
+    var checkFailed by mutableStateOf(false)
+
+    /** La página github.com/…/releases/latest redirige a la etiqueta de la última versión; el APK se llama Musica-<versión>.apk */
+    private fun viaWeb(): Update? {
+        val c = URL("https://github.com/$REPO/releases/latest").openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = false
+        c.connectTimeout = 8000; c.readTimeout = 8000
+        c.setRequestProperty("User-Agent", "Musica-app")
+        val loc = c.getHeaderField("Location"); c.responseCode; c.disconnect()
+        val tag = loc?.substringAfterLast("/tag/", "")?.substringBefore('?')?.takeIf { it.isNotBlank() } ?: return null
+        val v = tag.removePrefix("v")
+        return Update(v, "", "https://github.com/$REPO/releases/download/$tag/Musica-$v.apk", "https://github.com/$REPO/releases/tag/$tag")
+    }
+
     /** Revisa en GitHub si hay una versión nueva (como mucho una vez al día, salvo que se pida a mano) */
     suspend fun checkUpdate(ctx: Context, force: Boolean = false): Update? = withContext(Dispatchers.IO) {
         if (!force && System.currentTimeMillis() - prefs.getLong("updAt", 0) < 20 * 3600_000L) return@withContext update
-        if (Online.net(ctx) == "none") return@withContext null
+        if (Online.net(ctx) == "none") { checkFailed = true; return@withContext null }
         val r = runCatching {
             val c = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
             c.connectTimeout = 8000; c.readTimeout = 8000
             c.setRequestProperty("Accept", "application/vnd.github+json")
             c.setRequestProperty("User-Agent", "Musica-app")
-            if (c.responseCode != 200) { c.disconnect(); return@runCatching null }
+            if (c.responseCode != 200) { log("Revisar actualizaciones", Exception("GitHub respondió ${c.responseCode}")); c.disconnect(); return@runCatching null }
             val o = JSONObject(c.inputStream.bufferedReader().use { it.readText() }); c.disconnect()
             val tag = o.optString("tag_name")
             val assets = o.optJSONArray("assets") ?: JSONArray()
             val apk = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name").endsWith(".apk") }?.optString("browser_download_url")
             Update(tag.removePrefix("v"), o.optString("body").trim(), apk, o.optString("html_url"))
         }.onFailure { log("Revisar actualizaciones", it) }.getOrNull()
-        prefs.edit().putLong("updAt", System.currentTimeMillis()).apply()
+            // la API deja pocas consultas por hora a cada red: si se acabaron, se mira la página pública de la última versión
+            ?: runCatching { viaWeb() }.onFailure { log("Revisar actualizaciones (página)", it) }.getOrNull()
+        checkFailed = r == null
+        if (r != null) prefs.edit().putLong("updAt", System.currentTimeMillis()).apply()
         val local = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
         val u = r?.takeIf { newer(it.version, local) }
         withContext(Dispatchers.Main) { update = u }

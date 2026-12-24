@@ -243,6 +243,16 @@ fun UpdateSheet(vm: MainVM) {
             CircularProgressIndicator(color = P.fg, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
             Hint("Buscando una versión nueva…", Modifier.padding(start = 10.dp))
         }
+        u == null && Extras.checkFailed -> {
+            Hint("No se pudo revisar ahora. Revisa tu internet y vuelve a intentar en un rato. Tienes la $mine.")
+            BtnRow {
+                Btn("Cerrar", "sec", modifier = Modifier.weight(1f)) { vm.sheet = null }
+                Btn("Reintentar", "pri", modifier = Modifier.weight(1f)) {
+                    checking = true
+                    scope.launch { Extras.checkUpdate(ctx, force = true); checking = false }
+                }
+            }
+        }
         u == null -> {
             Hint("Tienes la versión más nueva ($mine).")
             Btn("Listo", "pri", modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { vm.sheet = null }
