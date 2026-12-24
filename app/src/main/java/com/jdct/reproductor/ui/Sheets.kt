@@ -182,6 +182,7 @@ fun SheetHost(vm: MainVM, d: Data, sheet: Sheet) {
                 Sheet.Alarm -> AlarmSheet(vm)
                 Sheet.Year -> YearSheet(vm, d)
                 Sheet.Update -> UpdateSheet(vm)
+                is Sheet.WhatsNew -> WhatsNewSheet(vm, sheet.version)
                 Sheet.LyrShareList -> LyrShareListSheet(vm, d)
                 Sheet.LyrRecv -> LyrRecvSheet(vm)
                 is Sheet.LyrAssign -> LyrAssignSheet(vm, d, sheet.raw, sheet.ids)

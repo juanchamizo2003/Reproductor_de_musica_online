@@ -280,6 +280,17 @@ fun UpdateSheet(vm: MainVM) {
     }
 }
 
+/** Se abre sola la primera vez que se usa la app después de actualizar */
+@Composable
+fun WhatsNewSheet(vm: MainVM, version: String) {
+    val notes = Extras.WHATS_NEW[version].orEmpty()
+    SheetTitle("Música se actualizó a la $version")
+    Hint(if (notes.isEmpty()) "La actualización se instaló bien. Tus favoritas, listas y ajustes siguen igual."
+        else "Se instaló bien y no se borró nada. Esto es lo nuevo:", Modifier.padding(bottom = 8.dp))
+    notes.forEach { Text("· $it", color = P.fg, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(vertical = 3.dp)) }
+    Btn("Entendido", "pri", modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) { vm.sheet = null }
+}
+
 // ================= historial por día =================
 
 @Composable

@@ -150,6 +150,28 @@ object Extras {
     /** Ya se mostró el aviso en esta sesión */
     var updateShown = false
 
+    /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
+    val WHATS_NEW = mapOf(
+        "10.6" to listOf(
+            "Al actualizar, la app te cuenta qué hay de nuevo, como ahora",
+            "Portadas de las canciones en línea en alta calidad, también con ahorro de datos",
+            "Al borrar una lista puedes quitar también sus canciones en línea",
+            "Las listas y Mix de YouTube aparecen mientras cargan: puedes escucharlas antes de que terminen",
+            "El porcentaje de las descargas se ve en la barra de notificaciones",
+        ),
+    )
+
+    /** La versión instalada si se acaba de actualizar (null en la primera instalación o si ya se mostró) */
+    fun justUpdated(ctx: Context): String? {
+        val cur = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: return null
+        val seen = prefs.getString("seenVer", null)
+        if (seen == cur) return null
+        prefs.edit().putString("seenVer", cur).apply()
+        // sin versión guardada: o es la primera vez que se abre la app (no hay nada que contar), o viene de una versión
+        // anterior a este aviso (ya había usado la app)
+        return if (seen == null && !Store.settings.value.onboarded) null else cur
+    }
+
     private fun parts(v: String) = v.trim().removePrefix("v").removePrefix("V").split('.', '-', ' ').mapNotNull { it.toIntOrNull() }
     fun newer(remote: String, local: String): Boolean {
         val a = parts(remote); val b = parts(local)

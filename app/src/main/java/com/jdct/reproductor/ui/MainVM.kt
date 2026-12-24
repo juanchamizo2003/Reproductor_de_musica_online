@@ -104,6 +104,7 @@ sealed interface Sheet {
     data object Alarm : Sheet
     data object Year : Sheet
     data object Update : Sheet
+    data class WhatsNew(val version: String) : Sheet
 }
 
 /** Una línea en «Sincronizar letra»: el texto y el momento en que empieza (o null si falta marcarla). */
@@ -912,6 +913,12 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             kotlinx.coroutines.flow.merge(Store.olib, Store.favorites, androidx.compose.runtime.snapshotFlow { com.jdct.reproductor.data.Online.reachable to com.jdct.reproductor.data.Extras.autoSave })
                 .debounce(25_000).collect { saveOffline() }
+        }
+        // recién actualizada: se cuenta qué hay de nuevo (una sola vez por versión)
+        viewModelScope.launch {
+            delay(1500)
+            val v = runCatching { com.jdct.reproductor.data.Extras.justUpdated(ctx) }.getOrNull()
+            if (v != null && sheet == null && onbStep < 0 && tourStep < 0) sheet = Sheet.WhatsNew(v)
         }
         // con Wi-Fi: las portadas en línea que quedaron chicas se vuelven a bajar en buena calidad (una sola vez)
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
