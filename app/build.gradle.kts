@@ -19,8 +19,8 @@ android {
         applicationId = "com.jdct.reproductor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 105
-        versionName = "10.0"
+        versionCode = 108
+        versionName = "10.3"
         // Whisper (letras con IA sin internet): solo celulares de 64 bits (la gran mayorÃ­a)
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

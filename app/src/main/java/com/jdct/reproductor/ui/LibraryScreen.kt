@@ -461,7 +461,7 @@ fun SelBar(vm: MainVM, d: Data) {
         val files = ids.filterNot { com.jdct.reproductor.data.Online.isOnline(it) }
         val saved = ids.filter { it in d.olib }
         if (n == 1 && files.size == 1) SelIcon(Icons.Rounded.Edit, "Editar nombre, artista y portada", true) { vm.sheet = Sheet.Edit(ids.first()) }
-        if (pid != null) SelIcon(Icons.Rounded.PlaylistRemove, "Quitar de esta lista", n > 0) {
+        if (pid != null) SelIcon(Icons.Rounded.Delete, "Quitar de esta lista", n > 0) {
             val before = d.playlists.find { it.id == pid }?.songs.orEmpty()
             ids.forEach { com.jdct.reproductor.data.Store.removeFromPlaylist(pid, it) }
             vm.endSel()
@@ -476,7 +476,7 @@ fun SelBar(vm: MainVM, d: Data) {
         }
         else if (files.isNotEmpty() || saved.isEmpty()) SelIcon(Icons.Rounded.Delete, "Eliminar del teléfono", files.isNotEmpty(), danger = true) { vm.sheet = Sheet.ConfirmDelete(files) }
         // las guardadas en línea se quitan todas de una vez (antes era de una en una desde su menú)
-        if (saved.isNotEmpty() && pid == null) SelIcon(Icons.Rounded.BookmarkRemove, "Quitar de mi biblioteca", true) {
+        if (saved.isNotEmpty() && pid == null) SelIcon(Icons.Rounded.Delete, "Quitar de mi biblioteca", true) {
             com.jdct.reproductor.data.Store.removeFromLib(saved)
             vm.endSel()
             vm.toast(if (saved.size == 1) "Quitada de tu biblioteca" else "${saved.size} quitadas de tu biblioteca", "Deshacer") { com.jdct.reproductor.data.Store.addToLib(saved) }

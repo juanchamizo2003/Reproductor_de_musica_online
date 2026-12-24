@@ -228,12 +228,37 @@ object OnlineSource {
                 return r.also { synchronized(resolved) { resolved["$videoId|$low"] = it } }
             }
         } catch (e: Throwable) { android.util.Log.w("JdctOnline", "camino rápido falló: ${e.message}") }
-        val info = StreamInfo.getInfo(ServiceList.YouTube, Online.urlOfVideo(videoId))
+        val info = try { StreamInfo.getInfo(ServiceList.YouTube, Online.urlOfVideo(videoId)) } catch (e: Throwable) {
+            // el video ya no está (lo borraron o lo hicieron privado): suena otra copia de la misma canción
+            replacement(videoId)?.let { alt ->
+                android.util.Log.w("JdctOnline", "$videoId ya no está en YouTube (${e.message}): suena $alt en su lugar")
+                return fetch(alt, low).also { r -> synchronized(resolved) { resolved["$videoId|$low"] = r } }
+            }
+            throw e
+        }
         val a = YtDownloader.pickAudio(info.audioStreams, low = low) ?: throw java.io.IOException("Esta canción no tiene audio")
         val u = a.content
         val ua = if (YoutubeParsingHelper.isVisionOsStreamingUrl(u)) YoutubeParsingHelper.getVisionOsUserAgent(null) else YtDownloader.UA
         android.util.Log.i("JdctOnline", "dirección de $videoId lista en ${System.currentTimeMillis() - t0} ms")
         return Resolved(u, ua, System.currentTimeMillis()).also { r -> synchronized(resolved) { resolved["$videoId|$low"] = r } }
+    }
+
+    /** video que ya no existe → otra copia de la misma canción (para no buscarla cada vez) */
+    private val replaced = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * Otra copia de una canción cuyo video borraron: se busca por su nombre y artista y se toma la primera
+     * que se llame parecido (otro video, el audio oficial, otra subida). Null si no aparece ninguna.
+     */
+    private fun replacement(videoId: String): String? {
+        replaced[videoId]?.let { return it }
+        val s = Online.song(Online.idFor(Online.urlOfVideo(videoId))) ?: return null
+        val q = listOf(s.title, s.artist.takeIf { it != "Artista desconocido" }.orEmpty()).joinToString(" ").trim()
+        if (q.isBlank()) return null
+        val items = runCatching { kotlinx.coroutines.runBlocking { YtDownloader.search(q, "songs").items } }.getOrNull() ?: return null
+        val pick = items.firstOrNull { it.kind == "song" && Online.videoId(it.url) != videoId &&
+            com.jdct.reproductor.data.NameClean.titleSim(it.title, s.title) >= 0.5 } ?: return null
+        return Online.videoId(pick.url).also { replaced[videoId] = it }
     }
 
     /** Pide solo la lista de audios del video (lo mismo que usa el camino normal por dentro) y elige uno. Null si no sirve. */

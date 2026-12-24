@@ -72,6 +72,8 @@ object DlStore {
         lyrics = prefs.getBoolean("lyrics", true)
         makeList = prefs.getBoolean("makeList", true)
         history.addAll(prefs.getString("history", "").orEmpty().split('\n').filter { it.isNotBlank() })
+        artists.addAll(prefs.getString("artists", "").orEmpty().split('\n').filter { it.isNotBlank() }
+            .map { l -> l.substringBefore('\t') to l.substringAfter('\t', "").ifBlank { null } })
         runCatching {
             val o = JSONObject(prefs.getString("owned", "{}").orEmpty())
             o.keys().forEach { k -> owned[k] = o.getLong(k) }
@@ -88,6 +90,20 @@ object DlStore {
         while (history.size > 15) history.removeAt(history.lastIndex)
         saveHistory()
     }
+    /** Artistas que abriste en Descargar (nombre y foto), el más reciente primero: salen en la pestaña «Artistas» */
+    val artists = mutableStateListOf<Pair<String, String?>>()
+    fun addArtist(name: String, photo: String?) {
+        val n = name.trim(); if (n.isEmpty() || !::prefs.isInitialized) return
+        val old = artists.firstOrNull { it.first.equals(n, true) }
+        val p = photo ?: old?.second
+        if (artists.firstOrNull() == n to p) return
+        artists.removeAll { it.first.equals(n, true) }; artists.add(0, n to p)
+        while (artists.size > 12) artists.removeAt(artists.lastIndex)
+        saveArtists()
+    }
+    fun removeArtist(name: String) { artists.removeAll { it.first == name }; saveArtists() }
+    private fun saveArtists() = prefs.edit().putString("artists", artists.joinToString("\n") { "${it.first}\t${it.second.orEmpty()}" }).apply()
+
     fun removeHistory(q: String) { history.remove(q); saveHistory() }
     fun clearHistory() { history.clear(); saveHistory() }
     private fun saveHistory() = prefs.edit().putString("history", history.joinToString("\n")).apply()

@@ -108,6 +108,15 @@ object Store {
     fun renamePlaylist(pid: Long, name: String) =
         playlists.update { l -> l.map { if (it.id == pid) it.copy(name = name) else it } }
     fun deletePlaylist(pid: Long) = playlists.update { l -> l.filter { it.id != pid } }
+    /** Canciones en línea que solo están en estas listas (no en favoritas ni en otra lista): se pueden quitar junto con ellas */
+    fun onlineOnlyIn(pids: Collection<Long>): List<Long> {
+        val ps = pids.toSet()
+        val others = playlists.value.filter { it.id !in ps }.flatMap { it.songs }.toSet()
+        val fav = favorites.value
+        val lib = olib.value
+        return playlists.value.filter { it.id in ps }.flatMap { it.songs }.distinct()
+            .filter { Online.isOnline(it) && it in lib && it !in fav && it !in others }
+    }
     fun restorePlaylist(p: Playlist, index: Int) =
         playlists.update { l -> l.toMutableList().apply { add(index.coerceIn(0, size), p) } }
 

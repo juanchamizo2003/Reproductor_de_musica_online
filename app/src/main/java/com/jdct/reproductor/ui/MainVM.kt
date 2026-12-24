@@ -1138,6 +1138,31 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     /** Importando una lista de Spotify: el progreso que se muestra */
     var importBusy by mutableStateOf<String?>(null)
     /** Pasa una lista (o álbum) de Spotify a Música: busca cada canción y crea la lista con el mismo nombre */
+    private var notifHintShown = false
+
+    /**
+     * Al empezar una descarga: si las notificaciones de la app están apagadas (o solo su canal de tareas),
+     * el porcentaje no se vería en la barra. Se avisa una vez por sesión con «Activar». true = se avisó.
+     */
+    fun notifHint(): Boolean {
+        if (notifHintShown) return false
+        val nm = androidx.core.app.NotificationManagerCompat.from(ctx)
+        val appOff = !nm.areNotificationsEnabled()
+        val chOff = android.os.Build.VERSION.SDK_INT >= 26 &&
+            ctx.getSystemService(android.app.NotificationManager::class.java).getNotificationChannel(com.jdct.reproductor.Notify.DL)?.importance == android.app.NotificationManager.IMPORTANCE_NONE
+        if (!appOff && !chOff) return false
+        notifHintShown = true
+        toast("Activa las notificaciones para ver el porcentaje de las descargas en la barra", "Activar") {
+            val i = if (android.os.Build.VERSION.SDK_INT >= 26) {
+                if (appOff) android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                else android.content.Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, com.jdct.reproductor.Notify.DL)
+            } else android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}"))
+            i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { ctx.startActivity(i) }
+        }
+        return true
+    }
+
     fun importSpotify(link: String) {
         if (importBusy != null) return
         com.jdct.reproductor.data.Online.blocked(ctx)?.let { toast(it); return }

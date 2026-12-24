@@ -28,6 +28,22 @@ object Notify {
         }
     }
 
+    /**
+     * Canal de las descargas: importancia normal (con ícono en la barra de arriba, como el reproductor),
+     * pero sin sonido ni vibración. El de tareas es «bajo»: Android lo deja solo dentro de la cortina, sin ícono.
+     */
+    const val DL = "descargas"
+    private fun dlChannel(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val m = ctx.getSystemService(NotificationManager::class.java)
+            if (m.getNotificationChannel(DL) == null)
+                m.createNotificationChannel(NotificationChannel(DL, "Descargas", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Porcentaje de lo que estás bajando y aviso al terminar"
+                    setSound(null, null); enableVibration(false)
+                })
+        }
+    }
+
     private fun open(ctx: Context, what: String, id: Int) = PendingIntent.getActivity(ctx, 300 + id,
         Intent(ctx, MainActivity::class.java).putExtra("open", what).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -50,8 +66,9 @@ object Notify {
         val nm = NotificationManagerCompat.from(ctx)
         nm.cancel(id)
         if (visible || !nm.areNotificationsEnabled()) return
-        channel(ctx)
-        val n = NotificationCompat.Builder(ctx, CH).setSmallIcon(R.drawable.ic_notif)
+        val dl = id == DOWNLOADS_DONE
+        if (dl) dlChannel(ctx) else channel(ctx)
+        val n = NotificationCompat.Builder(ctx, if (dl) DL else CH).setSmallIcon(R.drawable.ic_notif)
             .setContentTitle(title).setContentText(text).setAutoCancel(true)
             .setContentIntent(open(ctx, what, id)).build()
         runCatching { nm.notify(id, n) }
@@ -61,8 +78,8 @@ object Notify {
 
     /** Aviso fijo de las descargas (lo usa el servicio que las mantiene vivas) */
     fun downloadingNotif(ctx: Context, title: String, text: String, percent: Int): android.app.Notification {
-        channel(ctx)
-        return NotificationCompat.Builder(ctx, CH).setSmallIcon(R.drawable.ic_notif)
+        dlChannel(ctx)
+        return NotificationCompat.Builder(ctx, DL).setSmallIcon(R.drawable.ic_notif)
             .setContentTitle(title).setContentText(text)
             .setProgress(100, percent.coerceIn(0, 100), percent <= 0)
             .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
@@ -79,9 +96,9 @@ object Notify {
     fun videoDone(ctx: Context, title: String, text: String, uri: android.net.Uri?) {
         val nm = NotificationManagerCompat.from(ctx)
         if (!nm.areNotificationsEnabled()) return
-        channel(ctx)
+        dlChannel(ctx)
         val id = VIDEOS_DONE + (System.currentTimeMillis() % 1000).toInt()
-        val b = NotificationCompat.Builder(ctx, CH).setSmallIcon(R.drawable.ic_notif)
+        val b = NotificationCompat.Builder(ctx, DL).setSmallIcon(R.drawable.ic_notif)
             .setContentTitle(title).setContentText(text).setAutoCancel(true)
         if (uri != null) b.setContentIntent(PendingIntent.getActivity(ctx, id,
             Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*")

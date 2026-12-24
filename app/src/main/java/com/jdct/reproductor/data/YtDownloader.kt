@@ -5,6 +5,10 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.last
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.InfoItem
 import org.schabi.newpipe.extractor.MediaFormat
@@ -54,7 +58,8 @@ class VideoOpt(val title: String, val sub: String, val bytes: Long, val vItag: I
 class YtPage(val items: List<YtItem>, internal val more: (suspend () -> YtPage)?)
 
 /** Un álbum o playlist con todas sus canciones */
-class YtCollection(val title: String, val artist: String, val thumb: String?, val items: List<YtItem>)
+/** [done] = ya llegaron todas las páginas (mientras es false se sigue cargando el resto) */
+class YtCollection(val title: String, val artist: String, val thumb: String?, val items: List<YtItem>, val done: Boolean = true)
 
 /**
  * Módulo «Descargar»: busca en YouTube / YouTube Music y baja el audio a Música/Descargas,
@@ -118,27 +123,47 @@ object YtDownloader {
         else -> null
     }
 
-    /** Todas las canciones de un álbum o playlist (hasta [max]) */
-    suspend fun collection(url: String, max: Int = 400): YtCollection = withContext(Dispatchers.IO) {
+    /** Un «Mix» de YouTube (list=RD…): la radio automática, que no se acaba y repite canciones entre páginas */
+    fun isMix(url: String) = Regex("""[?&]list=RD""").containsMatchIn(url)
+
+    /** Todas las canciones de un álbum o playlist (hasta [max]), cuando ya llegaron todas */
+    suspend fun collection(url: String, max: Int = 400): YtCollection = collectionFlow(url, max).last()
+
+    /**
+     * Un álbum o playlist por partes: la primera página sale enseguida (se puede escuchar ya) y luego,
+     * página por página, el resto. Sin repetidas; un Mix llega hasta 100 canciones.
+     */
+    fun collectionFlow(url: String, max: Int = 400): Flow<YtCollection> = flow {
         init()
         val info = PlaylistInfo.getInfo(ServiceList.YouTube, url)
         val albumTag = Regex("""^\s*(Album|Álbum)\s*[-‐-―:]\s*""", RegexOption.IGNORE_CASE)
         val name = info.name.replace(albumTag, "").trim()
         val owner = cleanArtist(info.uploaderName)
-        val all = ArrayList<StreamInfoItem>(info.relatedItems)
+        val thumb = bestThumb(info.thumbnails)
+        val isAlbum = url.contains("OLAK5uy_") || albumTag.containsMatchIn(info.name)
+        val cap = if (isMix(url)) minOf(max, 100) else max
+        val seen = HashSet<String>()
+        val all = ArrayList<YtItem>()
+        fun add(items: List<StreamInfoItem>) = items.forEach {
+            if (all.size < cap && seen.add(Online.videoId(it.url)))
+                all += YtItem(it.url, it.name, cleanArtist(it.uploaderName).ifBlank { owner }, it.duration, bestThumb(it.thumbnails),
+                    album = if (isAlbum) name else null, small = smallThumb(it.thumbnails))
+        }
+        add(info.relatedItems)
         var next = info.nextPage
+        emit(YtCollection(name, owner, thumb, all.toList(), done = !Page.isValid(next) || all.size >= cap))
         var pages = 0
-        while (Page.isValid(next) && all.size < max && pages++ < 20) {
+        while (Page.isValid(next) && all.size < cap && pages++ < 20) {
             val p = PlaylistInfo.getMoreItems(ServiceList.YouTube, url, next)
             if (p.items.isEmpty()) break   // página vacía: no seguir pidiendo
-            all += p.items
+            val before = all.size
+            add(p.items)
             next = p.nextPage
+            if (all.size == before) break   // solo trajo repetidas
+            emit(YtCollection(name, owner, thumb, all.toList(), done = false))
         }
-        val isAlbum = url.contains("OLAK5uy_") || albumTag.containsMatchIn(info.name)
-        YtCollection(name, owner, bestThumb(info.thumbnails), all.map {
-            YtItem(it.url, it.name, cleanArtist(it.uploaderName).ifBlank { owner }, it.duration, bestThumb(it.thumbnails), album = if (isAlbum) name else null, small = smallThumb(it.thumbnails))
-        })
-    }
+        emit(YtCollection(name, owner, thumb, all.toList(), done = true))
+    }.flowOn(Dispatchers.IO)
 
     /** Página de un artista: sus canciones y sus álbumes (búsqueda filtrada por el nombre) */
     suspend fun artist(name: String): Pair<YtPage, List<YtItem>> {
@@ -148,6 +173,22 @@ object YtDownloader {
         fun filter(p: YtPage): YtPage = YtPage(p.items.filter { mine(it.artist) }, p.more?.let { m -> val f: suspend () -> YtPage = { filter(m()) }; f })
         return filter(songs) to albums.filter { mine(it.artist) }
     }
+
+    /**
+     * Canciones parecidas a [q] (una canción «título artista» o lo que buscaste): la radio de YouTube de la primera que encuentra.
+     * Trae artistas del mismo estilo; sin la de partida y sin videos largos.
+     */
+    suspend fun recommend(q: String, max: Int = 15): List<YtItem> {
+        val seed = search(q, "songs").items.firstOrNull { it.kind != "album" && it.kind != "artist" } ?: return emptyList()
+        val vid = Online.videoId(seed.url)
+        val mix = runCatching { collection("https://www.youtube.com/watch?v=$vid&list=RD$vid", max = 40).items }.getOrDefault(emptyList())
+        return mix.filter { it.kind != "album" && it.kind != "artist" && it.durationSec in 60..600 && !it.url.contains(vid) }
+            .distinctBy { it.title.lowercase() }.take(max)
+    }
+
+    /** Solo los álbumes de un artista (sin buscar sus canciones) */
+    suspend fun albumsOf(name: String): List<YtItem> =
+        search(name, "albums").items.filter { a -> a.artist.isBlank() || NameClean.titleSim(a.artist, name) >= 0.6 || a.artist.contains(name, true) }
 
     /** Sugerencias para completar lo que se escribe (nombres de canciones y artistas como los busca la gente) */
     suspend fun suggest(q: String): List<String> = withContext(Dispatchers.IO) {

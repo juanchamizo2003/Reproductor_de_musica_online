@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.LibraryAddCheck
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.combinedClickable
@@ -152,7 +153,10 @@ private const val PER_PAGE = 20
 private val MODES = listOf("songs" to "Canciones", "albums" to "Álbumes", "artists" to "Artistas", "downloads" to "Descargas")
 
 private fun errText(e: Throwable?) =
-    if (e is java.net.UnknownHostException || e is java.io.IOException) "Sin conexión. Revisa tu internet e inténtalo de nuevo."
+    // una lista privada de YouTube: sin iniciar sesión YouTube responde que «no existe»
+    if (e?.message?.let { it.contains("playlist does not exist", true) || it.contains("private", true) } == true)
+        "Esta lista es privada y solo la ves tú con tu cuenta. En YouTube, toca los tres puntos de la lista › Editar › Privacidad, ponla en «No listada» o «Pública» y vuelve a compartirla."
+    else if (e is java.net.UnknownHostException || e is java.io.IOException) "Sin conexión. Revisa tu internet e inténtalo de nuevo."
     else "No se pudo abrir: ${e?.message ?: e?.javaClass?.simpleName ?: "error"}"
 
 private var lowSpaceToldOnce = false
@@ -271,7 +275,7 @@ fun DownloadScreen(vm: MainVM, data: Data) {
                 d?.state == "done" -> d.songId?.let(::play)
                 d?.state == "wait" || d?.state == "run" -> Unit
                 have != null -> play(have.id)
-                else -> { Downloads.start(ctx, r); vm.toast("Descargando «${r.title}»") }
+                else -> { Downloads.start(ctx, r); if (!vm.notifHint()) vm.toast("Descargando «${r.title}»") }
             }
         },
         open = { r -> vm.dlStack.add(r) },
@@ -545,7 +549,15 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
                         onPrev = { goPage(from / PER_PAGE - 1) }, onNext = { goPage(from / PER_PAGE + 1) })
                 }
             }
-            else -> item { Column { Idle(vm) { go(it) } } }
+            else -> item(key = "idle" + Search.mode) {
+                Column {
+                    when (Search.mode) {
+                        "artists" -> IdleArtists(act)
+                        "albums" -> IdleAlbums(act)
+                        else -> Idle(vm, data, act) { go(it) }
+                    }
+                }
+            }
         }
         item {
             Text("Baja solo música que tengas derecho a guardar.",
@@ -630,28 +642,15 @@ private fun DlSongRow(vm: MainVM, s: Song, onClick: () -> Unit, onLong: () -> Un
 /** Nada buscado y nada descargado: qué hacer y lo último que buscaste */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Idle(vm: MainVM, onPick: (String) -> Unit) {
+private fun Idle(vm: MainVM, data: Data, act: DlActions, onPick: (String) -> Unit) {
     // «Para ti»: lo arma tu propio gusto (lo que escuchas completo, favoritas y lo que importaste)
     val tv by com.jdct.reproductor.data.Taste.version.collectAsState()
     val top = remember(tv) { com.jdct.reproductor.data.Taste.topArtists(8) }
-    ImportBar(vm)
+    // directo a «Para ti» (el buscador ya dice qué se puede buscar; las recientes salen al tocarlo)
+    ImportBar(vm)   // solo se ve mientras se pasa una lista de Spotify
     if (top.isNotEmpty()) ForYou(vm, top)
+    RecentAndRecs(vm, data, act)
     Moments(vm)
-    Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(76.dp).clip(CircleShape).background(P.surface2), contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Download, null, tint = P.fg, modifier = Modifier.size(34.dp))
-        }
-        Text("Busca tu música", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(top = 14.dp))
-        Text("Escribe o di una canción o un artista, o pega un enlace de YouTube o de una lista de Spotify.",
-            color = P.muted, fontSize = 13.5.sp, lineHeight = 19.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp, start = 16.dp, end = 16.dp))
-        val hist = DlStore.history.take(6)
-        if (hist.isNotEmpty()) {
-            Text("Búsquedas recientes", color = P.muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.padding(top = 24.dp, bottom = 10.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                hist.forEach { h -> TabChip(h, false) { onPick(h) } }
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -672,9 +671,120 @@ private fun ForYou(vm: MainVM, top: List<String>) {
                 Text(top.take(3).joinToString(", ") + if (top.size > 3) " y más" else "", color = P.muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        // la radio de cada artista que te gusta
-        FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            top.forEach { a -> TabChip(if (vm.forYouBusy == a) "$a…" else a, false) { vm.forYou(a) } }
+        // cada artista tiene su página en la pestaña «Artistas»
+    }
+}
+
+/** Fotos y álbumes ya buscados para las pestañas vacías (no se piden otra vez al cambiar de pestaña) */
+private object IdleCache {
+    val photos = HashMap<String, String?>()
+    val albums = HashMap<String, List<YtItem>>()
+    val recs = HashMap<String, List<YtItem>>()
+}
+
+/**
+ * Canciones sin buscar: lo que escuchaste hace poco (portadas de lado) y canciones parecidas a la última.
+ * Al tocar una parecida suena con las demás como cola, y lo que escuchas completo le enseña tu gusto a «Para ti».
+ */
+@Composable
+private fun RecentAndRecs(vm: MainVM, data: Data, act: DlActions) {
+    val hist = com.jdct.reproductor.data.Extras.history
+    val recent = remember(hist, data.byId) { hist.asSequence().map { it.first }.distinct().mapNotNull { data.byId[it] }.take(12).toList() }
+    if (recent.isNotEmpty()) {
+        Section("Escuchado hace poco", Modifier.padding(top = 24.dp, bottom = 10.dp))
+        val ids = recent.map { it.id }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(recent, key = { s -> "h" + s.id }) { s ->
+                Column(Modifier.width(112.dp).clip(RoundedCornerShape(12.dp)).clickable { vm.playIds(ids, s.id) }.padding(bottom = 4.dp)) {
+                    Cover(s, Modifier.size(112.dp), radius = 12.dp, px = 240)
+                    Text(s.title, color = if (vm.curId == s.id) P.rose else P.fg, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                    Text(s.artist, color = P.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+    // la semilla: la última que escuchaste o, si aún no escuchas nada, lo último que buscaste
+    val from = recent.firstOrNull()
+    val seedQ = from?.let { "${it.title} ${it.artist}" } ?: DlStore.history.firstOrNull { !YtDownloader.isLink(it) } ?: return
+    val recs by produceState(IdleCache.recs[seedQ], seedQ) {
+        if (value == null) value = runCatching { YtDownloader.recommend(seedQ) }.getOrNull()?.also { IdleCache.recs[seedQ] = it }
+    }
+    val l = recs
+    if (l != null && l.isEmpty()) return
+    Section("Te puede gustar", Modifier.padding(top = 24.dp, bottom = 2.dp))
+    Text("Parecidas a «${from?.title ?: seedQ}». Toca una y suena con las demás.", color = P.muted, fontSize = 12.5.sp,
+        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(bottom = 6.dp))
+    if (l == null) Box(Modifier.fillMaxWidth().height(70.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(color = P.muted, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+    } else l.forEach { r ->
+        androidx.compose.runtime.key(r.url) {
+            ResultRow(r, Downloads.find(r.url), act.owned(r), null, act.isCur(r), act.playing(), act.loading(),
+                onPreview = { act.listen(r, l, false) }, onLong = { act.menu(r) }, onDownload = { act.download(r) }, rows = l, act = act)
+        }
+    }
+}
+
+private fun artistItem(name: String, photo: String?) =
+    YtItem(url = "artist:$name", title = name, artist = name, durationSec = 0, thumb = photo, kind = "artist")
+
+/** Pestaña «Artistas» sin buscar: los que abriste hace poco y los que más escuchas */
+@Composable
+private fun IdleArtists(act: DlActions) {
+    val tv by com.jdct.reproductor.data.Taste.version.collectAsState()
+    val recent = DlStore.artists.toList()
+    val top = remember(tv, recent) { com.jdct.reproductor.data.Taste.topArtists(10).filter { a -> recent.none { it.first.equals(a, true) } }.take(8) }
+    if (recent.isNotEmpty()) {
+        Section("Artistas recientes", action = "Borrar", onAction = { recent.forEach { DlStore.removeArtist(it.first) } })
+        recent.forEach { (n, p) -> ArtistLine(n, p, act) }
+    }
+    if (top.isNotEmpty()) {
+        Section("Tus artistas")
+        Text("Los que más escuchas. Toca uno para ver sus canciones y álbumes.", color = P.muted, fontSize = 12.5.sp, modifier = Modifier.padding(bottom = 6.dp))
+        top.forEach { n -> ArtistLine(n, null, act) }
+    }
+    if (recent.isEmpty() && top.isEmpty()) Empty("Busca un artista", "Escribe su nombre arriba y toca su foto para ver sus canciones y álbumes.")
+}
+
+@Composable
+private fun ArtistLine(name: String, photo: String?, act: DlActions) {
+    val pic by produceState(photo ?: IdleCache.photos[name], name) {
+        if (value == null && name !in IdleCache.photos) {
+            value = runCatching { YtDownloader.search(name, "artists").items.firstOrNull { it.kind == "artist" }?.let { it.small ?: it.thumb } }.getOrNull()
+            IdleCache.photos[name] = value
+        }
+    }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { act.open(artistItem(name, pic)) }.padding(vertical = 7.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Thumb(pic, Modifier.size(52.dp), 26.dp, Icons.Rounded.Person)
+        Text(name, color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+        Icon(Icons.Rounded.ChevronRight, null, tint = P.muted, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** Pestaña «Álbumes» sin buscar: álbumes de los artistas que abriste o que más escuchas */
+@Composable
+private fun IdleAlbums(act: DlActions) {
+    val tv by com.jdct.reproductor.data.Taste.version.collectAsState()
+    val who = remember(tv, DlStore.artists.size) {
+        (DlStore.artists.map { it.first } + com.jdct.reproductor.data.Taste.topArtists(6)).distinctBy { it.lowercase() }.take(5)
+    }
+    if (who.isEmpty()) { Empty("Busca un álbum", "Escribe el nombre de un álbum o de un artista arriba."); return }
+    Text("Álbumes de tus artistas", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.padding(top = 22.dp))
+    Text("Según los artistas que buscas y escuchas", color = P.muted, fontSize = 12.5.sp)
+    who.forEach { name ->
+        val albums by produceState(IdleCache.albums[name], name) {
+            if (value == null) value = runCatching { YtDownloader.albumsOf(name) }.getOrDefault(emptyList()).also { IdleCache.albums[name] = it }
+        }
+        val l = albums
+        if (l == null || l.isNotEmpty()) {
+            Section(name, Modifier.padding(top = 18.dp, bottom = 10.dp), action = "Ver artista", onAction = { act.open(artistItem(name, IdleCache.photos[name])) })
+            if (l == null) Box(Modifier.fillMaxWidth().height(60.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = P.muted, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            } else LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(l.take(10), key = { a -> a.url }) { a -> AlbumCard(a) { act.open(a) } }
+            }
         }
     }
 }
@@ -764,7 +874,17 @@ private fun SwitchLine(title: String, desc: String, on: Boolean, set: (Boolean) 
 private fun CollectionView(vm: MainVM, data: Data, it: YtItem, act: DlActions) {
     val ctx = LocalContext.current
     var retry by remember { mutableStateOf(0) }
-    val state by produceState<Result<YtCollection>?>(null, it.url, retry) { value = runCatching { YtDownloader.collection(it.url) } }
+    // la primera página sale enseguida; el resto va llegando (se puede escuchar mientras tanto)
+    val state by produceState<Result<YtCollection>?>(null, it.url, retry) {
+        value = null
+        try { YtDownloader.collectionFlow(it.url).collect { c -> value = Result.success(c) } }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Throwable) {
+            // si ya se ve una parte, se queda esa (marcada como completa); si no, el error
+            val got = value?.getOrNull()
+            value = if (got != null) Result.success(YtCollection(got.title, got.artist, got.thumb, got.items, done = true)) else Result.failure(e)
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = if (YtPreview.item != null) 120.dp else 24.dp)) {
         item { BackBar(vm) }
         val res = state
@@ -785,18 +905,26 @@ private fun CollectionView(vm: MainVM, data: Data, it: YtItem, act: DlActions) {
                         Text(c.title, color = P.fg, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center, modifier = Modifier.padding(top = 16.dp))
                         if (c.artist.isNotBlank()) Text(c.artist, color = P.fg.copy(alpha = 0.85f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
-                        Text(listOf("${c.items.size} canciones", if (mins > 0) "$mins min" else "", if (have > 0) "ya tienes $have" else "")
+                        Text(listOf("${c.items.size}${if (c.done) "" else "+"} canciones", if (mins > 0) "$mins min" else "", if (have > 0) "ya tienes $have" else "")
                             .filter { x -> x.isNotBlank() }.joinToString(" · "), color = P.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 3.dp))
+                        if (YtDownloader.isMix(it.url)) Text("Mix de YouTube: las primeras 100", color = P.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                     ListenRow(Modifier.padding(top = 18.dp), { act.listen(c.items.first(), c.items, false) }, { act.listen(c.items.first(), c.items, true) }, c.items.isNotEmpty())
+                    // guardar o bajar espera a que llegue la lista entera (si no, quedaría a medias)
+                    if (!c.done) Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(color = P.muted, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Text("Cargando el resto de la lista… ya puedes escucharla", color = P.muted, fontSize = 12.5.sp, modifier = Modifier.padding(start = 10.dp))
+                    }
                     Btn("Guardar como lista (sin descargar)", "sec", Icons.Rounded.LibraryMusic, Modifier.padding(top = 10.dp).fillMaxWidth()) {
+                        if (!c.done) { vm.toast("Un momento: falta cargar el resto de la lista"); return@Btn }
                         if (c.items.isNotEmpty()) act.saveList(c.title, c.items)
                     }
-                    Btn(if (missing == 0) "Ya tienes todo" else "Descargar ${if (have == 0) "todo ($missing)" else if (missing == 1) "la que falta" else "las $missing que faltan"}",
+                    Btn(if (missing == 0 && c.done) "Ya tienes todo" else "Descargar ${if (have == 0) "todo ($missing)" else if (missing == 1) "la que falta" else "las $missing que faltan"}",
                         "sec", Icons.Rounded.Download, Modifier.padding(top = 10.dp).fillMaxWidth()) {
+                        if (!c.done) { vm.toast("Un momento: falta cargar el resto de la lista"); return@Btn }
                         if (missing == 0) return@Btn
                         val n = Downloads.startBatch(ctx, c.title, c.items, data.all, data.byId)
-                        vm.toast(if (n == 0) "Ya está todo bajando o descargado" else "Descargando $n canciones")
+                        if (n == 0 || !vm.notifHint()) vm.toast(if (n == 0) "Ya está todo bajando o descargado" else "Descargando $n canciones")
                     }
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(12.dp)).clickable { DlStore.useMakeList(!DlStore.makeList) }
                         .padding(vertical = 6.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -825,11 +953,20 @@ private fun ArtistView(vm: MainVM, it: YtItem, act: DlActions) {
     var songs by remember(state) { mutableStateOf(state?.getOrNull()?.first?.items.orEmpty()) }
     var page by remember(state) { mutableStateOf(state?.getOrNull()?.first) }
     var loadingMore by remember { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = if (YtPreview.item != null) 120.dp else 24.dp)) {
+    // de 20 en 20, como en la búsqueda: no se dibujan todas las canciones juntas
+    var pg by remember(state) { mutableIntStateOf(0) }
+    val list = rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = if (YtPreview.item != null) 120.dp else 24.dp)) {
         item {
             BackBar(vm)
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Thumb(it.thumb, Modifier.size(150.dp).shadow(18.dp, CircleShape), 75.dp, Icons.Rounded.Person, side = 400)
+                // abierto desde «Tus artistas» no trae foto: se busca aparte
+                val photo by produceState(it.thumb, it.url) {
+                    if (value == null) value = runCatching { YtDownloader.search(it.title, "artists").items.firstOrNull { a -> a.kind == "artist" }?.thumb }.getOrNull()
+                }
+                // queda en «Artistas recientes»
+                LaunchedEffect(it.title, photo) { DlStore.addArtist(it.title, photo) }
+                Thumb(photo, Modifier.size(150.dp).shadow(18.dp, CircleShape), 75.dp, Icons.Rounded.Person, side = 400)
                 Text(it.title, color = P.fg, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
                 Text(count(it.count, "suscriptor", "suscriptores").ifBlank { "Artista" }, color = P.muted, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
@@ -867,19 +1004,30 @@ private fun ArtistView(vm: MainVM, it: YtItem, act: DlActions) {
                     if (songs.isNotEmpty()) ListenRow(Modifier.padding(bottom = 6.dp), { act.listen(songs.first(), songs, false) }, { act.listen(songs.first(), songs, true) })
                 }
                 if (songs.isEmpty()) item { Hint("No encontré canciones de este artista.") }
-                itemRows(songs, act)
-                val p = page
-                if (p != null && p.more != null) item {
-                    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
-                        if (loadingMore) CircularProgressIndicator(color = P.rose, strokeWidth = 3.dp, modifier = Modifier.size(26.dp))
-                        else Btn("Ver más canciones", "sec") {
-                            loadingMore = true
-                            scope.launch {
-                                runCatching { YtDownloader.more(p) }.getOrNull()?.let { np -> songs = (songs + np.items).distinctBy { x -> x.url }; page = np }
+                val from = (pg * PER_PAGE).coerceAtMost(((songs.size - 1).coerceAtLeast(0) / PER_PAGE) * PER_PAGE)
+                val shown = songs.subList(from, (from + PER_PAGE).coerceAtMost(songs.size))
+                itemRows(shown, act)
+                item(key = "apager") {
+                    val more = page?.more != null
+                    fun goTo(to: Int) {
+                        if (to < 0 || loadingMore) return
+                        scope.launch {
+                            var guard = 0
+                            while (songs.size < (to + 1) * PER_PAGE && guard++ < 5) {
+                                val p = page ?: break
+                                if (p.more == null) break
+                                loadingMore = true
+                                val np = runCatching { YtDownloader.more(p) }.getOrNull()
                                 loadingMore = false
+                                if (np == null) break
+                                songs = (songs + np.items).distinctBy { x -> x.url }; page = np
+                                if (np.items.isEmpty()) break
                             }
+                            if (songs.size > to * PER_PAGE) { pg = to; list.scrollToItem(1) }
                         }
                     }
+                    Pager(from, shown.size, songs.size, more, from > 0, songs.size > from + PER_PAGE || more, loadingMore,
+                        onPrev = { goTo(from / PER_PAGE - 1) }, onNext = { goTo(from / PER_PAGE + 1) })
                 }
             }
         }
@@ -1028,7 +1176,7 @@ private fun ResultRow(r: YtItem, d: Dl?, have: Song?, num: Int?, on: Boolean, is
                     Opt(if (no) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt, if (no) "Quitar «No me interesa»" else "No me interesa") { act.no(r) }
                 Opt(Icons.Rounded.SmartDisplay, "Ver el video") { act.video(r) }
                 val lib = remember(open) { act.inLib(r) }
-                if (lib != null) Opt(if (lib) Icons.Rounded.LibraryAddCheck else Icons.Rounded.LibraryAdd, if (lib) "Quitar de mi biblioteca" else "Agregar a mi biblioteca") { act.toggleLib(r) }
+                if (lib != null) Opt(if (lib) Icons.Rounded.Delete else Icons.Rounded.LibraryAdd, if (lib) "Quitar de mi biblioteca" else "Agregar a mi biblioteca") { act.toggleLib(r) }
                 Opt(Icons.Rounded.MoreHoriz, "Más opciones") { onLong() }
             }
         }

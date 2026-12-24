@@ -229,7 +229,7 @@ private fun SongMenu(vm: MainVM, d: Data, id: Long, fromPlayer: Boolean) {
     if (!fromPlayer) MenuItem(Icons.Rounded.QueueMusic, "Reproducir a continuación") { vm.sheet = null; vm.playNext(id, s.title) }
     MenuItem(Icons.Rounded.PlaylistAdd, "Agregar a una lista") { vm.sheet = Sheet.AddToList(listOf(id)) }
     val g = vm.group
-    if (!fromPlayer && g?.first == "list") MenuItem(Icons.Rounded.Close, "Quitar de esta lista") {
+    if (!fromPlayer && g?.first == "list") MenuItem(Icons.Rounded.Delete, "Quitar de esta lista") {
         val pid = g.second.toLong()
         Store.removeFromPlaylist(pid, id); vm.sheet = null
         vm.toast("Quitada de la lista", "Deshacer") { Store.addToPlaylist(pid, listOf(id)) }
@@ -269,7 +269,7 @@ private fun SongMenu(vm: MainVM, d: Data, id: Long, fromPlayer: Boolean) {
     }
     if (online) {
         val inLib = id in d.olib
-        MenuItem(if (inLib) Icons.Rounded.LibraryAddCheck else Icons.Rounded.LibraryAdd, if (inLib) "Quitar de mi biblioteca" else "Agregar a mi biblioteca",
+        MenuItem(if (inLib) Icons.Rounded.Delete else Icons.Rounded.LibraryAdd, if (inLib) "Quitar de mi biblioteca" else "Agregar a mi biblioteca",
             if (inLib) "Deja de verse en Canciones" else "Aparece en Canciones sin descargarla") {
             vm.sheet = null
             if (inLib) { Store.removeFromLib(listOf(id)); vm.toast("Quitada de tu biblioteca", "Deshacer") { Store.addToLib(listOf(id)) } }
@@ -657,31 +657,52 @@ private fun PlRenameSheet(vm: MainVM, d: Data, id: Long) {
 private fun PlDeleteSheet(vm: MainVM, d: Data, id: Long) {
     val idx = d.playlists.indexOfFirst { it.id == id }
     val p = d.playlists.getOrNull(idx) ?: return
+    val onl = remember(id) { Store.onlineOnlyIn(listOf(id)) }
+    var alsoSongs by remember(id) { mutableStateOf(true) }
     SheetTitle("¿Borrar la lista «${p.name}»?")
-    Hint("Solo se borra la lista. Las canciones siguen en tu biblioteca.")
+    if (onl.isEmpty()) Hint("Solo se borra la lista. Las canciones siguen en tu biblioteca.")
+    else {
+        SwitchRow(null, "Quitar también ${songsWord(onl.size)} en línea",
+            "Están solo en esta lista. Las descargadas, las de tu teléfono y tus favoritas se quedan.", alsoSongs) { alsoSongs = it }
+    }
     BtnRow {
         Btn("Cancelar", "sec", modifier = Modifier.weight(1f)) { vm.sheet = null }
         Btn("Borrar lista", "dan", modifier = Modifier.weight(1f)) {
-            Store.deletePlaylist(id); vm.group = null; vm.sheet = null
-            vm.toast("Lista borrada", "Deshacer") { Store.restorePlaylist(p, idx) }
+            val gone = if (alsoSongs) onl else emptyList()
+            Store.deletePlaylist(id); Store.removeFromLib(gone); vm.group = null; vm.sheet = null
+            vm.toast(if (gone.isEmpty()) "Lista borrada" else "Lista y ${songsWord(gone.size)} borradas", "Deshacer") {
+                Store.restorePlaylist(p, idx); Store.addToLib(gone)
+            }
         }
     }
 }
+
+private fun songsWord(n: Int) = if (n == 1) "1 canción" else "$n canciones"
 
 @Composable
 private fun PlDeleteManySheet(vm: MainVM, d: Data, ids: List<Long>) {
     // con su posición, para poder deshacer en el mismo orden
     val gone = d.playlists.withIndex().filter { it.value.id in ids }
     if (gone.isEmpty()) return
+    val onl = remember(ids) { Store.onlineOnlyIn(ids) }
+    var alsoSongs by remember(ids) { mutableStateOf(true) }
     SheetTitle(if (gone.size == 1) "¿Borrar la lista «${gone[0].value.name}»?" else "¿Borrar ${gone.size} listas?")
-    Hint("Solo se borran las listas. Las canciones siguen en tu biblioteca.")
+    if (onl.isEmpty()) Hint("Solo se borran las listas. Las canciones siguen en tu biblioteca.")
+    else {
+        SwitchRow(null, "Quitar también ${songsWord(onl.size)} en línea",
+            "Están solo en ${if (gone.size == 1) "esta lista" else "estas listas"}. Las descargadas, las de tu teléfono y tus favoritas se quedan.", alsoSongs) { alsoSongs = it }
+    }
     BtnRow {
         Btn("Cancelar", "sec", modifier = Modifier.weight(1f)) { vm.sheet = null }
         Btn("Borrar", "dan", modifier = Modifier.weight(1f)) {
+            val songs = if (alsoSongs) onl else emptyList()
             gone.forEach { Store.deletePlaylist(it.value.id) }
+            Store.removeFromLib(songs)
             vm.selLists.clear(); vm.sheet = null
-            vm.toast(if (gone.size == 1) "Lista borrada" else "${gone.size} listas borradas", "Deshacer") {
+            val what = if (gone.size == 1) "Lista" else "${gone.size} listas"
+            vm.toast(if (songs.isEmpty()) (if (gone.size == 1) "Lista borrada" else "${gone.size} listas borradas") else "$what y ${songsWord(songs.size)} borradas", "Deshacer") {
                 gone.sortedBy { it.index }.forEach { Store.restorePlaylist(it.value, it.index) }
+                Store.addToLib(songs)
             }
         }
     }
