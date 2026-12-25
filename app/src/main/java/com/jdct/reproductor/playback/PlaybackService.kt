@@ -561,7 +561,8 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         runCatching { dropFocus() }; stopAux()
-        saveState()
+        // sin canciones cargadas (se cerró antes de recuperar la última cola): no se borra lo guardado
+        if (exo.mediaItemCount > 0) saveState()
         scope.cancel()
         screenRcv?.let { runCatching { unregisterReceiver(it) } }
         devCb?.let { cb -> runCatching { getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(cb) } }

@@ -29,19 +29,112 @@ fun Song.withOverride(o: Override?): Song =
     else if (Store.settings.value.cleanNames) cleanDisplay() else this
 
 /** Se olvida el nombre limpio de una canción (por ejemplo, porque ahora tiene letra para recuperar palabras). */
-fun forgetCleanName(id: Long) { cleanCache.remove(id) }
+fun forgetCleanName(id: Long) { cleanCache.remove(id); CleanDisk.forget(id) }
 private val cleanCache = java.util.concurrent.ConcurrentHashMap<Long, Pair<String, String>>().also { c -> NameClean.onKnownChange = { c.clear() } }
 /** Si el nombre trae basura («(By …)», «www….tk», «Official Video»), se muestra limpio (sin tocar el archivo). */
 fun Song.cleanDisplay(): Song {
     val c = cleanCache.getOrPut(id) {
-        val (t, a) = if (NameClean.looksBad(title, artist)) NameClean.display(title, artist) else title to artist
-        // letras perdidas («Pao de Lgrimas»): se recuperan con las palabras de su letra y las más comunes
-        if (NameClean.maybeLost(t) || NameClean.maybeLost(a)) {
-            val words = (if (LyricsRepo.has(id)) runCatching { LyricsRepo.rawOf(id) }.getOrDefault("") else "").split(Regex("""[^\p{L}]+""")).filter { it.length >= 2 }
-            NameClean.fixLost(t, words + NameClean.COMMON_ACCENTED) to NameClean.fixLost(a, words)
-        } else t to a
+        CleanDisk.get(id, title, artist) ?: run {
+            val (t, a) = if (NameClean.looksBad(title, artist)) NameClean.display(title, artist) else title to artist
+            // letras perdidas («Pao de Lgrimas»): se recuperan con las palabras de su letra y las más comunes
+            val r = if (NameClean.maybeLost(t) || NameClean.maybeLost(a)) {
+                val words = (if (LyricsRepo.has(id)) runCatching { LyricsRepo.rawOf(id) }.getOrDefault("") else "").split(Regex("""[^\p{L}]+""")).filter { it.length >= 2 }
+                NameClean.fixLost(t, words + NameClean.COMMON_ACCENTED) to NameClean.fixLost(a, words)
+            } else t to a
+            CleanDisk.put(id, title, artist, r)
+            r
+        }
     }
     return copy(title = c.first, artist = c.second)
+}
+
+/**
+ * Los nombres limpios quedan guardados en el teléfono: limpiar más de mil nombres tomaba casi 2 segundos cada vez que
+ * se abría la app. Una entrada sirve mientras el nombre original de la canción y tus artistas sigan iguales.
+ */
+private object CleanDisk {
+    private const val RULES = 1 // subir si cambian las reglas de limpieza
+    private val lock = Any()
+    private var loaded = false
+    private var fileKey = 0
+    private val map = HashMap<Long, Array<String>>() // id → [título original, artista original, título limpio, artista limpio]
+    private var dirty = false
+    private var lastSet: Set<String>? = null
+    private var lastKey = 0
+    private val writer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    private var pending: java.util.concurrent.ScheduledFuture<*>? = null
+
+    private fun file() = runCatching { java.io.File(Store.filesDir, "nombres_limpios.txt") }.getOrNull()
+    /** Cambia si cambian tus artistas (de ellos depende cómo se limpia un nombre) */
+    private fun key(): Int {
+        val s = NameClean.knownArtists
+        if (s !== lastSet) { lastSet = s; lastKey = s.hashCode() * 31 + RULES }
+        return lastKey
+    }
+
+    private fun load() {
+        if (loaded) return
+        loaded = true
+        val f = file() ?: return
+        if (!f.exists()) return
+        runCatching {
+            f.bufferedReader().useLines { lines ->
+                val it = lines.iterator()
+                if (!it.hasNext()) return@useLines
+                fileKey = it.next().removePrefix("k=").toIntOrNull() ?: return@useLines
+                while (it.hasNext()) {
+                    val p = it.next().split('\t')
+                    if (p.size == 5) p[0].toLongOrNull()?.let { id -> map[id] = arrayOf(p[1], p[2], p[3], p[4]) }
+                }
+            }
+        }
+    }
+
+    fun get(id: Long, title: String, artist: String): Pair<String, String>? = synchronized(lock) {
+        load()
+        if (fileKey != key()) { if (map.isNotEmpty()) { map.clear(); dirty = true }; fileKey = key(); return null }
+        val e = map[id] ?: return null
+        if (e[0] != title || e[1] != artist) return null
+        e[2] to e[3]
+    }
+
+    fun put(id: Long, title: String, artist: String, r: Pair<String, String>) {
+        // tabuladores o saltos de línea romperían el archivo: esos nombres no se guardan
+        if (listOf(title, artist, r.first, r.second).any { it.contains('\t') || it.contains('\n') }) return
+        synchronized(lock) {
+            load()
+            if (fileKey != key()) { map.clear(); fileKey = key() }
+            map[id] = arrayOf(title, artist, r.first, r.second); dirty = true
+        }
+        save()
+    }
+
+    fun forget(id: Long) { synchronized(lock) { load(); if (map.remove(id) != null) dirty = true }; save() }
+
+    /** Se escribe en segundo plano, un momento después del último cambio */
+    private fun save() {
+        synchronized(lock) {
+            pending?.cancel(false)
+            pending = writer.schedule({ write() }, 3, java.util.concurrent.TimeUnit.SECONDS)
+        }
+    }
+
+    private fun write() {
+        val f = file() ?: return
+        val text = synchronized(lock) {
+            if (!dirty) return
+            dirty = false
+            buildString {
+                append("k=").append(fileKey).append('\n')
+                for ((id, e) in map) append(id).append('\t').append(e[0]).append('\t').append(e[1]).append('\t').append(e[2]).append('\t').append(e[3]).append('\n')
+            }
+        }
+        runCatching {
+            val tmp = java.io.File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(text)
+            tmp.renameTo(f)
+        }
+    }
 }
 
 data class Settings(

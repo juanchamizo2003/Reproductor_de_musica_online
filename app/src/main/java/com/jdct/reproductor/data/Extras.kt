@@ -152,6 +152,10 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.7" to listOf(
+            "La app abre mucho más rápido: unas 3 veces más rápido que antes",
+            "Al abrir, vuelve la canción que estabas escuchando (antes a veces salía «Reproducción aleatoria»)",
+        ),
         "10.6" to listOf(
             "Al actualizar, la app te cuenta qué hay de nuevo, como ahora",
             "Portadas de las canciones en línea en alta calidad, también con ahorro de datos",
