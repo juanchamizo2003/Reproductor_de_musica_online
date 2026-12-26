@@ -1,5 +1,8 @@
 package com.jdct.reproductor.ui
 
+import com.jdct.reproductor.tvTextInput
+
+import com.jdct.reproductor.tvRow
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -468,7 +471,7 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
                             cursorBrush = SolidColor(P.rose),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { go() }),
-                            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+                            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.tvTextInput(),
                         )
                     }
                     if (Search.q.isEmpty()) Icon(Icons.Rounded.Mic, "Buscar por voz", tint = P.muted,
@@ -487,7 +490,7 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
                 if (open) HorizontalDivider(color = P.line, thickness = 1.dp)
                 if (hist.isNotEmpty()) {
                     hist.forEach { h ->
-                        Row(Modifier.fillMaxWidth().clickable { go(h) }.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().tvRow().clickable { go(h) }.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.History, null, tint = P.muted, modifier = Modifier.size(18.dp))
                             Text(h, color = P.fg, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 12.dp))
                             Icon(Icons.Rounded.Close, "Quitar del historial", tint = P.muted,
@@ -625,7 +628,7 @@ private fun DlSongRow(vm: MainVM, s: Song, onClick: () -> Unit, onLong: () -> Un
     val sel = vm.selMode && s.id in vm.sel
     val now = vm.curId == s.id
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (sel) P.surface2 else Color.Transparent)
-        .combinedClickable(onClick = onClick, onLongClick = onLong).padding(vertical = 7.dp, horizontal = 4.dp),
+        .tvRow().combinedClickable(onClick = onClick, onLongClick = onLong).padding(vertical = 7.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (vm.selMode) Icon(if (sel) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null, tint = if (sel) P.fg else P.muted, modifier = Modifier.padding(end = 10.dp).size(22.dp))
         Cover(s, Modifier.size(52.dp))
@@ -825,13 +828,8 @@ private fun Loading(top: Dp = 40.dp) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DlSettingsSheet(onClose: () -> Unit) {
-    ModalBottomSheet(
-        onDismissRequest = onClose,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = P.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = P.line) },
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 20.dp).navigationBarsPadding()) {
+    AppSheet(onDismiss = onClose) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 20.dp, top = if (com.jdct.reproductor.Tv.isOn) 16.dp else 0.dp).navigationBarsPadding()) {
             SheetTitle("Opciones de descarga")
             Text("Calidad del audio", color = P.muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Row(Modifier.padding(top = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1078,7 +1076,7 @@ private fun SuggestionRow(s: String, typed: String, onPick: () -> Unit, onFill: 
             withStyle(SpanStyle(color = P.fg, fontWeight = FontWeight.Bold)) { append(s.substring(t.length)) }
         } else withStyle(SpanStyle(color = P.fg)) { append(s) }
     }
-    Row(Modifier.fillMaxWidth().clickable(onClick = onPick).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().tvRow().clickable(onClick = onPick).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Search, null, tint = P.muted, modifier = Modifier.size(18.dp))
         Text(text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 12.dp))
         Icon(Icons.Rounded.NorthWest, "Completar", tint = P.muted,
@@ -1129,7 +1127,7 @@ private fun ResultRow(r: YtItem, d: Dl?, have: Song?, num: Int?, on: Boolean, is
     val no = remember(tv, r.url) { com.jdct.reproductor.data.Taste.isNo(r.title, r.artist) }
     Row(
         Modifier.fillMaxWidth().alpha(if (no && !on) 0.5f else 1f).clip(RoundedCornerShape(12.dp)).background(if (on) P.surface2 else Color.Transparent)
-            .combinedClickable(onClick = onPreview, onLongClick = onLong).padding(vertical = 8.dp, horizontal = 4.dp),
+            .tvRow().combinedClickable(onClick = onPreview, onLongClick = onLong).padding(vertical = 8.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // la miniatura (o el número de pista) muestra si se está escuchando

@@ -412,15 +412,22 @@ private fun SearchField(value: String, modifier: Modifier, closeMod: Modifier, o
 @Composable
 fun MiniPlayer(vm: MainVM, d: Data) {
     val s = vm.curId?.let { d.byId[it] }
+    // En el televisor solo la parte de la portada y el título abre el reproductor: si toda la barra fuera tocable,
+    // con las flechas no se llegaría a anterior, reproducir y siguiente (quedan dentro de ella)
+    val tv = com.jdct.reproductor.Tv.isOn
+    val open = { if (s != null) vm.playerOpen = true else vm.resumeOrShuffle(d.lib.map { it.id }) }
     Box(Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth().tourTarget(vm, "mini").clip(RoundedCornerShape(16.dp)).background(P.surface2)
-        .clickable { if (s != null) vm.playerOpen = true else vm.resumeOrShuffle(d.lib.map { it.id }) }) {
+        .then(if (tv) Modifier else Modifier.clickable { open() })) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).then(if (tv) Modifier.clickable { open() } else Modifier),
+              verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (s != null) Cover(s, Modifier.size(44.dp), radius = 10.dp)
             else Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(P.overlay), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.MusicNote, null, tint = P.muted) }
             Column(Modifier.weight(1f).padding(start = 2.dp)) {
                 Text(s?.title ?: "Reproducción aleatoria", color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(s?.artist ?: "Toca para empezar", color = P.muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+          }
             if (s != null) IconButton(onClick = { vm.prev() }) { Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = P.fg) }
             IconButton(onClick = { vm.toggle { d.lib.map { it.id } } }) {
                 Icon(if (vm.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Reproducir o pausar", tint = P.fg)
@@ -549,7 +556,10 @@ fun BottomNav(vm: MainVM) {
                 Text(l, color = if (on) P.fg else P.muted, fontSize = capSp(11.5f), maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 3.dp))
             }
         }
-        Tab("library", "Biblioteca", Icons.Rounded.Headphones)
+        // televisor: al abrir la app el control empieza marcado en «Biblioteca» (antes no se veía nada marcado)
+        val startFr = androidx.compose.runtime.remember { if (com.jdct.reproductor.Tv.isOn) androidx.compose.ui.focus.FocusRequester() else null }
+        if (startFr != null) androidx.compose.runtime.LaunchedEffect(Unit) { kotlinx.coroutines.delay(700); runCatching { startFr.requestFocus() } }
+        Tab("library", "Biblioteca", Icons.Rounded.Headphones, if (startFr != null) Modifier.focusRequester(startFr) else Modifier)
         // televisor: al cerrar el reproductor, el control remoto vuelve a «Reproductor» (no a una fila cualquiera de la lista)
         val tvCtx = androidx.compose.ui.platform.LocalContext.current
         val playerFr = androidx.compose.runtime.remember { if (com.jdct.reproductor.Tv.on(tvCtx)) androidx.compose.ui.focus.FocusRequester() else null }

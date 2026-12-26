@@ -1,5 +1,7 @@
 package com.jdct.reproductor.ui
 
+import com.jdct.reproductor.tvTextInput
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -78,7 +80,7 @@ fun WhatsAppPage(vm: MainVM, d: Data) {
         Icon(Icons.Rounded.Search, null, tint = P.muted, modifier = Modifier.size(20.dp))
         Box(Modifier.weight(1f).padding(start = 8.dp)) {
             if (q.isEmpty()) Text("Buscar por nombre", color = P.muted, fontSize = 14.5.sp)
-            BasicTextField(q, { q = it }, singleLine = true, textStyle = TextStyle(color = P.fg, fontSize = 15.sp), cursorBrush = SolidColor(P.rose), modifier = Modifier.fillMaxWidth())
+            BasicTextField(q, { q = it }, singleLine = true, textStyle = TextStyle(color = P.fg, fontSize = 15.sp), cursorBrush = SolidColor(P.rose), modifier = Modifier.fillMaxWidth().tvTextInput())
         }
         if (q.isNotEmpty()) IconButton(onClick = { q = "" }) { Icon(Icons.Rounded.Close, "Borrar búsqueda", tint = P.muted) }
     }

@@ -155,6 +155,13 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.13" to listOf(
+            "Televisor: el control remoto ahora llega a todo",
+            "En la barra de lo que suena se puede ir a anterior, reproducir y siguiente con las flechas",
+            "En las canciones y los resultados de búsqueda, la flecha derecha llega al ⋮ y al botón de descarga",
+            "El buscador ya no abre el teclado solo al pasar por él: se abre con el botón central",
+            "Al abrir la app ya se ve dónde estás, y las opciones de descarga salen en una ventana centrada",
+        ),
         "10.12" to listOf(
             "Nuevo: «Tus géneros». Elige reguetón, salsa, vallenato, rock y más en Descargar › Para ti o en Ajustes",
             "Cada género tiene su propia mezcla, y la radio sigue con ese género",

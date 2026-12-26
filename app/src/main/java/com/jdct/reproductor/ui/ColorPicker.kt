@@ -1,5 +1,7 @@
 package com.jdct.reproductor.ui
 
+import com.jdct.reproductor.tvTextInput
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -221,7 +223,7 @@ private fun HexField(hex: String, modifier: Modifier, onColor: (Color) -> Unit) 
         cursorBrush = SolidColor(P.fg),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(P.surface2).padding(horizontal = 8.dp, vertical = 6.dp))
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(P.surface2).tvTextInput().padding(horizontal = 8.dp, vertical = 6.dp))
 }
 
 /** Pareja de colores para un color fijo elegido a mano (el segundo es el mismo tono, más claro: sigue siendo un solo color). */

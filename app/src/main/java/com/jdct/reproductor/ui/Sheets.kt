@@ -1,5 +1,7 @@
 package com.jdct.reproductor.ui
 
+import com.jdct.reproductor.tvTextInput
+
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.key
@@ -205,21 +207,28 @@ fun SheetHost(vm: MainVM, d: Data, sheet: Sheet) {
             }
         }
     }
-    if (tv) {
+    AppSheet(onDismiss = { vm.sheet = null }) { body() }
+}
+
+/** Hoja que sube desde abajo; en el televisor, ventana centrada */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppSheet(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    if (com.jdct.reproductor.Tv.isOn) {
         // televisor: ventana centrada. La hoja de abajo se arrastraba sola al mover el foco con las flechas
         // (quedaba escondida sin cerrarse) y el control no entraba bien en ella. «Atrás» la cierra.
-        androidx.compose.ui.window.Dialog(onDismissRequest = { vm.sheet = null },
+        androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss,
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxWidth(0.72f).fillMaxHeight(0.92f), contentAlignment = Alignment.Center) {
-                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(P.surface)) { body() }
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(P.surface)) { content() }
             }
         }
     } else ModalBottomSheet(
-        onDismissRequest = { vm.sheet = null },
+        onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = P.surface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = P.line) },
-    ) { body() }
+    ) { content() }
 }
 
 @Composable
@@ -386,9 +395,9 @@ private fun NameEditSheet(vm: MainVM, d: Data, id: Long) {
                 modifier = Modifier.padding(start = 12.dp).weight(1f))
         }
     }
-    OutlinedTextField(t, { t = it }, label = { Text("Nombre") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(t, { t = it }, label = { Text("Nombre") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     Box(Modifier.height(10.dp))
-    OutlinedTextField(a, { a = it }, label = { Text("Artista") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(a, { a = it }, label = { Text("Artista") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Chip("Usar lo de antes", false) { t = f.oldTitle; a = f.oldArtist }
         Chip("Usar la sugerencia", false) { t = f.newTitle; a = f.newArtist }
@@ -416,9 +425,9 @@ private fun EditSheet(vm: MainVM, d: Data, id: Long) {
             if (hasCustom) Btn("Quitar portada", "sec", modifier = Modifier.fillMaxWidth()) { ArtLoader.removeCustomCover(id) }
         }
     }
-    OutlinedTextField(t, { t = it }, label = { Text("Nombre") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(t, { t = it }, label = { Text("Nombre") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     Box(Modifier.height(10.dp))
-    OutlinedTextField(a, { a = it }, label = { Text("Artista") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(a, { a = it }, label = { Text("Artista") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     // artistas que ya tienes en tu música (lo que vas escribiendo, después de la última coma, «x», «&» o «ft.»)
     val piece = a.split(Regex("""\s*(?:,|&|\bx\b|\bft\.?|\bfeat\.?)\s*""", RegexOption.IGNORE_CASE)).lastOrNull()?.trim().orEmpty()
     val mine = remember(piece, d.all) {
@@ -461,7 +470,7 @@ private fun EditSheet(vm: MainVM, d: Data, id: Long) {
         }
     }
     Box(Modifier.height(10.dp))
-    OutlinedTextField(al, { al = it }, label = { Text("Álbum") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(al, { al = it }, label = { Text("Álbum") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     Hint("Los cambios se ven en toda la app, en la notificación y en el widget.", Modifier.padding(top = 10.dp))
     BtnRow {
         Btn("Cancelar", "sec", modifier = Modifier.weight(1f)) { vm.sheet = null }
@@ -564,7 +573,7 @@ private fun AddToListSheet(vm: MainVM, d: Data, ids: List<Long>) {
 private fun NewListSheet(vm: MainVM, ids: List<Long>) {
     var name by remember { mutableStateOf("") }
     SheetTitle("Nueva lista")
-    OutlinedTextField(name, { if (it.length <= 40) name = it }, label = { Text("Nombre") }, placeholder = { Text("Por ejemplo: Para el carro") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(name, { if (it.length <= 40) name = it }, label = { Text("Nombre") }, placeholder = { Text("Por ejemplo: Para el carro") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     if (ids.isNotEmpty()) Hint("Se agregarán ${if (ids.size == 1) "la canción elegida" else "${ids.size} canciones"}.", Modifier.padding(top = 8.dp))
     BtnRow {
         Btn("Cancelar", "sec", modifier = Modifier.weight(1f)) { vm.sheet = null }
@@ -658,7 +667,7 @@ private fun PlRenameSheet(vm: MainVM, d: Data, id: Long) {
     val p = d.playlists.find { it.id == id } ?: return
     var name by remember(id) { mutableStateOf(p.name) }
     SheetTitle("Cambiar nombre")
-    OutlinedTextField(name, { if (it.length <= 40) name = it }, label = { Text("Nombre") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(name, { if (it.length <= 40) name = it }, label = { Text("Nombre") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     BtnRow {
         Btn("Cancelar", "sec", modifier = Modifier.weight(1f)) { vm.sheet = null }
         Btn("Guardar", "pri", modifier = Modifier.weight(1f)) {
@@ -737,7 +746,7 @@ private fun LyrEditSheet(vm: MainVM, id: Long) {
     SheetTitle("Letra")
     OutlinedTextField(raw, { raw = it }, label = { Text("Pega o escribe la letra") },
         placeholder = { Text("[00:12.50]Primera línea\n[00:16.80]Segunda línea\n\n…o solo el texto, sin tiempos") },
-        colors = field(), modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp))
+        colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput().heightIn(min = 220.dp))
     Hint("¿No tiene tiempos? Toca «Sincronizar»: suena la canción y tú marcas cada línea cuando empieza.", Modifier.padding(top = 8.dp))
     Btn("Sincronizar con la canción", "out", Icons.Rounded.Timer, Modifier.fillMaxWidth().padding(top = 10.dp)) {
         val l = LyricsRepo.parse(raw)
@@ -774,8 +783,8 @@ private fun LyrSearchSheet(vm: MainVM, d: Data, id: Long) {
     OnceTip("tip_lyrsearch", "¿Cuál elijo?", "La que diga «✓ Tu versión» dura lo mismo que tu canción: esa es. Si ninguna lo dice, toca «Usar esta y que la IA la ubique» y la IA la acomoda a tu canción.") { vm.sheet = Sheet.Guide("ia") }
     // uno debajo del otro: así los nombres largos («Papi Wilo x Ñejo x Don Miguelo») se leen completos
     Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedTextField(qt, { qt = it }, label = { Text("Canción") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(qa, { qa = it }, label = { Text("Artista") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(qt, { qt = it }, label = { Text("Canción") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
+        OutlinedTextField(qa, { qa = it }, label = { Text("Artista") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     }
     // sugerencias del nombre oficial mientras escribes (MusicBrainz): tocas una y busca con esos datos
     var picked by remember(id) { mutableStateOf("${s.title}|${if (s.artist == "Artista desconocido") "" else s.artist}") }
@@ -1038,7 +1047,7 @@ private fun LyrQRSheet(vm: MainVM, d: Data, id: Long) {
 private fun DesignSaveSheet(vm: MainVM, d: Data) {
     var n by remember { mutableStateOf("Mi diseño ${d.st.designs.size + 1}") }
     SheetTitle("Guardar este diseño")
-    OutlinedTextField(n, { n = it.take(24) }, label = { Text("Nombre") }, placeholder = { Text("Por ejemplo: Noche, Para el carro…") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(n, { n = it.take(24) }, label = { Text("Nombre") }, placeholder = { Text("Por ejemplo: Noche, Para el carro…") }, singleLine = true, colors = field(), modifier = Modifier.fillMaxWidth().tvTextInput())
     Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Btn("Cancelar", "sec", modifier = Modifier.weight(1f)) { vm.sheet = null }
         Btn("Guardar", "pri", modifier = Modifier.weight(1f)) {

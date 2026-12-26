@@ -127,6 +127,26 @@ fun SongRow(
     s: Song, now: Boolean, playing: Boolean, selMode: Boolean, selected: Boolean,
     onClick: () -> Unit, onLong: () -> Unit, onMenu: () -> Unit, menuMod: Modifier = Modifier, note: String? = null, dim: Boolean = false,
 ) {
+    // En el televisor la fila y el ⋮ son dos lugares separados: si el ⋮ queda dentro de la fila tocable,
+    // con las flechas del control no se puede llegar a él
+    if (com.jdct.reproductor.Tv.isOn) {
+        Row(
+            Modifier.fillMaxWidth().alpha(if (dim) 0.4f else 1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .background(if (selected) P.overlay else Color.Transparent)
+                    .combinedClickable(onClick = onClick, onLongClick = onLong)
+                    .padding(vertical = 7.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) { SongRowBody(s, now, playing, selMode, selected, note) }
+            if (!selMode) IconButton(onClick = onMenu, modifier = menuMod) { Icon(Icons.Rounded.MoreVert, "Opciones", tint = P.muted) }
+        }
+        return
+    }
     Row(
         Modifier.fillMaxWidth().alpha(if (dim) 0.4f else 1f).clip(RoundedCornerShape(12.dp))
             .background(if (selected) P.overlay else Color.Transparent)
@@ -135,6 +155,14 @@ fun SongRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        SongRowBody(s, now, playing, selMode, selected, note)
+        if (!selMode) IconButton(onClick = onMenu, modifier = menuMod) { Icon(Icons.Rounded.MoreVert, "Opciones", tint = P.muted) }
+    }
+}
+
+@Composable
+private fun RowScope.SongRowBody(s: Song, now: Boolean, playing: Boolean, selMode: Boolean, selected: Boolean, note: String?) {
+    run {
         if (selMode) Icon(
             if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null,
             tint = P.rose, modifier = Modifier.size(24.dp),
@@ -150,7 +178,6 @@ fun SongRow(
             }
         }
         if (now && !selMode) EqBars(playing)
-        if (!selMode) IconButton(onClick = onMenu, modifier = menuMod) { Icon(Icons.Rounded.MoreVert, "Opciones", tint = P.muted) }
     }
 }
 

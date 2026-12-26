@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.jdct.reproductor.ui
 
+import com.jdct.reproductor.tvRow
+import com.jdct.reproductor.tvTextInput
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.rounded.Tune
 
@@ -746,7 +748,7 @@ private fun ColumnScope.LyrTextTab(vm: MainVM, s: com.jdct.reproductor.data.Song
         placeholder = { Text("Primera línea\nSegunda línea\n…\n\nTambién puedes poner el tiempo al inicio:\n[00:09.52] Ella dice que cambie", color = P.muted) },
         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = P.fg, unfocusedTextColor = P.fg, focusedBorderColor = P.rose, unfocusedBorderColor = P.line, cursorColor = P.rose),
         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold),
-        modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 10.dp).tourTarget(vm, "lyrtext"),
+        modifier = Modifier.fillMaxWidth().weight(1f).padding(top = 10.dp).tourTarget(vm, "lyrtext").tvTextInput(),
     )
     Btn("Siguiente: sincronizar", "sec", Icons.Rounded.Timer, Modifier.fillMaxWidth().padding(top = 10.dp)) { vm.lyrSetMode("sync") }
     Btn("Guardar letra", "pri", modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { vm.syncSave() }
@@ -873,13 +875,13 @@ private fun NamesPage(vm: MainVM, d: Data) {
     if (list.size > 12) OutlinedTextField(q, { q = it }, placeholder = { Text("Buscar en la lista", color = P.muted) }, singleLine = true,
         leadingIcon = { Icon(Icons.Rounded.Search, null, tint = P.muted) },
         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = P.fg, unfocusedTextColor = P.fg, focusedBorderColor = P.rose, unfocusedBorderColor = P.line, cursorColor = P.rose),
-        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp))
+        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).tvTextInput())
     val shown = if (q.isBlank()) list else list.filter { f -> listOf(f.newTitle, f.newArtist, f.oldTitle, f.oldArtist).any { it.contains(q.trim(), true) } }
     if (shown.isEmpty()) Text("Ninguna coincide con «${q.trim()}»", color = P.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 10.dp))
     shown.forEach { f ->
         val on = f.id in vm.nameFixOn
         val song = d.byId[f.id]
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { if (on) vm.nameFixOn.remove(f.id) else vm.nameFixOn.add(f.id) }.padding(vertical = 6.dp, horizontal = 2.dp),
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).then(Modifier.tvRow()).clickable { if (on) vm.nameFixOn.remove(f.id) else vm.nameFixOn.add(f.id) }.padding(vertical = 6.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(if (on) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked, null, tint = if (on) P.fg else P.muted, modifier = Modifier.size(22.dp))
             // portada: tocarla la reproduce, para confirmar cuál es
