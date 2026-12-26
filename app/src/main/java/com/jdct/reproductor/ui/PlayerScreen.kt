@@ -1,6 +1,8 @@
 package com.jdct.reproductor.ui
 
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.scale
@@ -311,6 +313,22 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                         val ts = pfxTitleSp(pfx) * (if (s.title.length > 40) 0.86f else 1f)
                         Text(s.title, color = pfxColor(songTitleColor(d.st, s.id), P.fg), fontWeight = FontWeight.ExtraBold, fontFamily = pfxFont(pfx), fontSize = ts.sp, lineHeight = (ts * 1.2f).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(s.artist + if (s.album != s.artist) " · ${s.album}" else "", color = if (songTitleColor(d.st, s.id) == "auto") P.muted else pfxColor(songTitleColor(d.st, s.id), P.muted).copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    // «No me gusta» al lado de la estrella: enseña a la radio y a «Para ti» (y pasa a la siguiente)
+                    if (edit == null) {
+                        val T = com.jdct.reproductor.data.Taste
+                        val tv by T.version.collectAsState()
+                        val no = remember(tv, s.id) { T.isNo(s.title, s.artist) }
+                        IconButton(onClick = {
+                            if (no) { T.undoNotInterested(s.title, s.artist); vm.toast("Listo: puede volver a salir en la radio") }
+                            else {
+                                T.rememberName(s.artist); T.notInterested(s.title, s.artist)
+                                vm.next()
+                                vm.toast("No te la pondremos en la radio ni en «Para ti»", "Deshacer") { T.undoNotInterested(s.title, s.artist) }
+                            }
+                        }) {
+                            Icon(if (no) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt, if (no) "Quitar «No me gusta»" else "No me gusta", tint = if (no) c1 else P.fg)
+                        }
                     }
                     IconButton(onClick = { com.jdct.reproductor.data.Store.toggleFav(s.id); vm.toast(if (fav) "Quitada de favoritas" else "Agregada a favoritas") }) {
                         Icon(if (fav) Icons.Rounded.Star else Icons.Rounded.StarBorder, "Favorita", tint = if (fav) c1 else P.fg)

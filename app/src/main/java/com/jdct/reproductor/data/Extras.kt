@@ -152,6 +152,10 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.11" to listOf(
+            "Nuevo botón «No me gusta» en el reproductor, al lado de la estrella: pasa a la siguiente y la radio aprende a no ponértela",
+            "Si te equivocas, toca «Deshacer» o vuelve a tocar el botón",
+        ),
         "10.10" to listOf(
             "En el televisor, la cola de reproducción ya se maneja con el control remoto",
             "Al abrir la cola, el control empieza en la canción que suena; al volver, regresa al botón de reproducir",
