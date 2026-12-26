@@ -54,6 +54,8 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 @androidx.annotation.OptIn(UnstableApi::class)
 class VideoActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
+    /** El reproductor con ⏮ ⏭ que pasan entre los videos de la lista (el que usan los botones y las teclas del control) */
+    private var ctl: Player? = null
     private lateinit var view: PlayerView
     private lateinit var bar: LinearLayout
     private lateinit var loading: View
@@ -192,6 +194,8 @@ class VideoActivity : ComponentActivity() {
             override fun seekToPrevious() { if (idx == 0) seekTo(0) else load(idx - 1) }
             override fun seekToPreviousMediaItem() { if (idx > 0) load(idx - 1) }
         }
+
+        ctl = fp
 
         // ---------- pantalla: video, barra de arriba y «cargando» ----------
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
@@ -417,6 +421,26 @@ class VideoActivity : ComponentActivity() {
 
     /** Televisor: mientras se usa el control, los controles y la barra de arriba no se esconden */
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        // las teclas multimedia (control remoto, audífonos) son del video: antes, si el foco no estaba en el video,
+        // le llegaban a la música de fondo (cambiaba de canción sin verse) y el video no pasaba al siguiente
+        val c = ctl
+        val k = event.keyCode
+        val media = k == android.view.KeyEvent.KEYCODE_MEDIA_NEXT || k == android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS ||
+            k == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || k == android.view.KeyEvent.KEYCODE_HEADSETHOOK ||
+            k == android.view.KeyEvent.KEYCODE_MEDIA_PLAY || k == android.view.KeyEvent.KEYCODE_MEDIA_PAUSE ||
+            k == android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD || k == android.view.KeyEvent.KEYCODE_MEDIA_REWIND
+        if (media && c != null) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) when (k) {
+                android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> c.seekToNext()
+                android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> c.seekToPrevious()
+                android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> c.play()
+                android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> c.pause()
+                android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> c.seekTo(c.currentPosition + 15_000)
+                android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> c.seekTo((c.currentPosition - 5_000).coerceAtLeast(0))
+                else -> if (c.isPlaying) c.pause() else c.play()
+            }
+            return true
+        }
         if (event.action == android.view.KeyEvent.ACTION_DOWN && ::view.isInitialized && Tv.on(this) &&
             event.keyCode != android.view.KeyEvent.KEYCODE_BACK && (bar.hasFocus() || view.isControllerFullyVisible)) view.showController()
         return super.dispatchKeyEvent(event)

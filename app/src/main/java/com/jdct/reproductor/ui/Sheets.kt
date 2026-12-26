@@ -283,9 +283,20 @@ private fun SongMenu(vm: MainVM, d: Data, id: Long, fromPlayer: Boolean) {
         vm.sheet = null
         val why = com.jdct.reproductor.data.Online.blocked(ctx)
         if (why != null) vm.toast(why)
-        else ctx.startActivity(android.content.Intent(ctx, com.jdct.reproductor.VideoActivity::class.java)
-            .putExtra("ytq", q).putExtra("title", s.title)
-            .apply { (if (online) com.jdct.reproductor.data.Online.url(id) else com.jdct.reproductor.data.DlStore.urlOf(id))?.let { putExtra("song", it) } })
+        else {
+            // si está en la cola, se abren los videos de toda la cola: «siguiente» y «anterior» pasan a la otra canción
+            // (antes era un video suelto: «siguiente» no hacía nada y «anterior» volvía a empezar el mismo)
+            val qIds = vm.queue.takeIf { id in it }.orEmpty().mapNotNull { qid -> d.byId[qid]?.let { qid to it } }
+            fun urlOf(x: Long) = if (com.jdct.reproductor.data.Online.isOnline(x)) com.jdct.reproductor.data.Online.url(x) else com.jdct.reproductor.data.DlStore.urlOf(x)
+            val i = android.content.Intent(ctx, com.jdct.reproductor.VideoActivity::class.java).putExtra("title", s.title)
+            if (qIds.size > 1) {
+                i.putStringArrayListExtra("ytqs", ArrayList(qIds.map { (_, x) -> videoQuery(x.title, x.artist) }))
+                    .putStringArrayListExtra("titles", ArrayList(qIds.map { (_, x) -> x.title }))
+                    .putStringArrayListExtra("songs", ArrayList(qIds.map { (qid, _) -> urlOf(qid).orEmpty() }))
+                    .putExtra("index", qIds.indexOfFirst { it.first == id }.coerceAtLeast(0))
+            } else i.putExtra("ytq", q).apply { urlOf(id)?.let { putExtra("song", it) } }
+            ctx.startActivity(i)
+        }
     }
     MenuItem(Icons.Rounded.Movie, "Descargar video", "Elige calidad y formato") {
         vm.sheet = null

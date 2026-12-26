@@ -155,6 +155,11 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.16" to listOf(
+            "«Ver el video» abre los videos de toda tu cola: siguiente y anterior pasan al video de la otra canción",
+            "Al terminar un video sigue el de la próxima canción",
+            "Las teclas del control remoto y de los audífonos manejan el video, ya no cambian la música de fondo",
+        ),
         "10.15" to listOf(
             "Nuevo: «Reproducir en el televisor». En el reproductor del celular, toca el ícono de transmitir (arriba)",
             "La canción sigue en el televisor en el mismo segundo, con las que venían después",
