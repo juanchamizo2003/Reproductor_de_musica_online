@@ -233,6 +233,12 @@ private fun MainContent(vm: MainVM) {
         )
     }
 
+    // tus gustos también miran lo que tienes guardado (del teléfono y en línea): se cuenta de nuevo cuando cambia la biblioteca
+    LaunchedEffect(data.lib, data.olib) {
+        delay(2500)
+        val items = (data.lib + vm.savedOnline(data)).map { it.title to it.artist }
+        withContext(Dispatchers.Default) { com.jdct.reproductor.data.Taste.setLibrary(items) }
+    }
     LaunchedEffect(Unit) {
         if (!Library.loaded.value) Library.scan(ctx)
         // La primera vez: bienvenida, elegir estilo y recorrido guiado

@@ -149,9 +149,20 @@ object Extras {
     var update by mutableStateOf<Update?>(null)
     /** Ya se mostró el aviso en esta sesión */
     var updateShown = false
+    /** El aviso corto de una versión nueva sale una sola vez por versión (no cada vez que abres la app) */
+    fun shouldTellUpdate(v: String): Boolean = prefs.getString("updTold", null) != v
+    fun toldUpdate(v: String) { prefs.edit().putString("updTold", v).apply() }
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.12" to listOf(
+            "Nuevo: «Tus géneros». Elige reguetón, salsa, vallenato, rock y más en Descargar › Para ti o en Ajustes",
+            "Cada género tiene su propia mezcla, y la radio sigue con ese género",
+            "«Mezcla para ti» ahora reparte entre tus géneros, y el algoritmo aprende cuáles te gustan más",
+            "Lo que ya tienes guardado, del teléfono y en línea, también cuenta para tus gustos",
+            "Las versiones nuevas se avisan con calma: un mensaje corto una vez y un puntito en Ajustes",
+            "En el televisor, los menús salen como una ventana centrada que se maneja bien con el control",
+        ),
         "10.11" to listOf(
             "Nuevo botón «No me gusta» en el reproductor, al lado de la estrella: pasa a la siguiente y la radio aprende a no ponértela",
             "Si te equivocas, toca «Deshacer» o vuelve a tocar el botón",
@@ -217,7 +228,14 @@ object Extras {
 
     /** Revisa en GitHub si hay una versión nueva (como mucho una vez al día, salvo que se pida a mano) */
     suspend fun checkUpdate(ctx: Context, force: Boolean = false): Update? = withContext(Dispatchers.IO) {
-        if (!force && System.currentTimeMillis() - prefs.getLong("updAt", 0) < 20 * 3600_000L) return@withContext update
+        val local = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
+        if (!force && System.currentTimeMillis() - prefs.getLong("updAt", 0) < 20 * 3600_000L) {
+            // sin volver a preguntar a GitHub: la última versión que se encontró queda guardada (antes se perdía al cerrar la app)
+            val saved = update ?: prefs.getString("updVer", null)?.let { Update(it, prefs.getString("updNotes", "").orEmpty(), prefs.getString("updApk", null), prefs.getString("updPage", "").orEmpty()) }
+            val u = saved?.takeIf { newer(it.version, local) }
+            withContext(Dispatchers.Main) { update = u }
+            return@withContext u
+        }
         if (Online.net(ctx) == "none") { checkFailed = true; return@withContext null }
         val r = runCatching {
             val c = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
@@ -234,8 +252,8 @@ object Extras {
             // la API deja pocas consultas por hora a cada red: si se acabaron, se mira la página pública de la última versión
             ?: runCatching { viaWeb() }.onFailure { log("Revisar actualizaciones (página)", it) }.getOrNull()
         checkFailed = r == null
-        if (r != null) prefs.edit().putLong("updAt", System.currentTimeMillis()).apply()
-        val local = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
+        if (r != null) prefs.edit().putLong("updAt", System.currentTimeMillis())
+            .putString("updVer", r.version).putString("updNotes", r.notes).putString("updApk", r.apkUrl).putString("updPage", r.page).apply()
         val u = r?.takeIf { newer(it.version, local) }
         withContext(Dispatchers.Main) { update = u }
         u

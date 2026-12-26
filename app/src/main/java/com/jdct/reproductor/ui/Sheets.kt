@@ -1,6 +1,7 @@
 package com.jdct.reproductor.ui
 
 import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.mutableFloatStateOf
@@ -133,13 +134,10 @@ import java.util.Calendar
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SheetHost(vm: MainVM, d: Data, sheet: Sheet) {
-    ModalBottomSheet(
-        onDismissRequest = { vm.sheet = null },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = P.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = P.line) },
-    ) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 20.dp).navigationBarsPadding()) {
+    val tvCtx = androidx.compose.ui.platform.LocalContext.current
+    val tv = remember { com.jdct.reproductor.Tv.on(tvCtx) }
+    val body: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 20.dp, top = if (tv) 16.dp else 0.dp).navigationBarsPadding()) {
             TourSheetHint(vm)
             when (sheet) {
                 is Sheet.SongMenu -> SongMenu(vm, d, sheet.id, sheet.fromPlayer)
@@ -183,6 +181,7 @@ fun SheetHost(vm: MainVM, d: Data, sheet: Sheet) {
                 Sheet.Year -> YearSheet(vm, d)
                 Sheet.Update -> UpdateSheet(vm)
                 is Sheet.WhatsNew -> WhatsNewSheet(vm, sheet.version)
+                Sheet.GenrePick -> GenrePickSheet(vm)
                 Sheet.LyrShareList -> LyrShareListSheet(vm, d)
                 Sheet.LyrRecv -> LyrRecvSheet(vm)
                 is Sheet.LyrAssign -> LyrAssignSheet(vm, d, sheet.raw, sheet.ids)
@@ -206,6 +205,21 @@ fun SheetHost(vm: MainVM, d: Data, sheet: Sheet) {
             }
         }
     }
+    if (tv) {
+        // televisor: ventana centrada. La hoja de abajo se arrastraba sola al mover el foco con las flechas
+        // (quedaba escondida sin cerrarse) y el control no entraba bien en ella. «Atrás» la cierra.
+        androidx.compose.ui.window.Dialog(onDismissRequest = { vm.sheet = null },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxWidth(0.72f).fillMaxHeight(0.92f), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(P.surface)) { body() }
+            }
+        }
+    } else ModalBottomSheet(
+        onDismissRequest = { vm.sheet = null },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = P.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = P.line) },
+    ) { body() }
 }
 
 @Composable

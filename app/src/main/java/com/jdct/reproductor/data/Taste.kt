@@ -25,6 +25,14 @@ object Taste {
     private val artists = HashMap<String, Score>()
     private val noSongs = HashSet<String>()
     private val noArtists = HashSet<String>()
+    // ---- géneros ----
+    /** los que elegiste en «Tus géneros» (en orden) */
+    private val chosen = LinkedHashSet<String>()
+    /** cuánto te gusta cada género, aprendido de lo que escuchas (se gasta igual que lo demás) */
+    private val genreScores = HashMap<String, Score>()
+    /** de qué género es cada canción y cada artista que sonó en una mezcla de género (lo que la app fue aprendiendo) */
+    private val songGenre = LinkedHashMap<String, String>()
+    private val artistGenre = LinkedHashMap<String, String>()
     /** cambia cada vez que se aprende algo (para que la pantalla se actualice) */
     val version = MutableStateFlow(0)
 
@@ -77,25 +85,85 @@ object Taste {
             frac >= 0.4 -> 0.3 to 0.15                   // buena parte
             else -> return
         }
-        synchronized(this) { bump(songs, songKey(title, artist), s); bump(artists, artistKey(artist), a) }
+        synchronized(this) { bump(songs, songKey(title, artist), s); bump(artists, artistKey(artist), a); bumpGenre(title, artist, s * 0.5) }
         changed()
     }
 
     fun liked(title: String, artist: String) {
-        synchronized(this) { bump(songs, songKey(title, artist), 3.0); bump(artists, artistKey(artist), 1.0) }
+        synchronized(this) { bump(songs, songKey(title, artist), 3.0); bump(artists, artistKey(artist), 1.0); bumpGenre(title, artist, 1.5) }
         changed()
     }
 
     /** «No me interesa»: no vuelve a salir en la radio ni en «Para ti» */
     fun notInterested(title: String, artist: String) {
         // solo cuenta una vez (tocarlo dos veces no castiga doble al artista)
-        synchronized(this) { if (noSongs.add(songKey(title, artist))) bump(artists, artistKey(artist), -1.5) }
+        synchronized(this) { if (noSongs.add(songKey(title, artist))) { bump(artists, artistKey(artist), -1.5); bumpGenre(title, artist, -0.75) } }
         changed()
     }
     fun undoNotInterested(title: String, artist: String) {
         // y deshacer solo devuelve lo que se quitó (el «Deshacer» del aviso tras tocarlo otra vez no suma de más)
-        synchronized(this) { if (noSongs.remove(songKey(title, artist))) bump(artists, artistKey(artist), 1.5) }
+        synchronized(this) { if (noSongs.remove(songKey(title, artist))) { bump(artists, artistKey(artist), 1.5); bumpGenre(title, artist, 0.75) } }
         changed()
+    }
+
+    // ---------- géneros ----------
+    /** El género de una canción: el que aprendió (sonó en una mezcla de ese género), el de su artista o el de los ejemplos */
+    fun genreOf(title: String, artist: String): String? = synchronized(this) {
+        songGenre[songKey(title, artist)] ?: artistGenre[artistKey(artist)] ?: Genres.ofArtist(artist)
+    }
+    fun genreOfArtist(artist: String): String? = synchronized(this) { artistGenre[artistKey(artist)] ?: Genres.ofArtist(artist) }
+    private fun bumpGenre(title: String, artist: String, d: Double) {
+        val g = songGenre[songKey(title, artist)] ?: artistGenre[artistKey(artist)] ?: Genres.ofArtist(artist) ?: return
+        bump(genreScores, g, d)
+    }
+    /** Las canciones de una mezcla de género quedan marcadas con ese género (y sus artistas, si aún no tenían uno) */
+    fun tagGenre(g: String, items: List<Pair<String, String>>) {
+        synchronized(this) {
+            items.forEach { (t, a) ->
+                val k = songKey(t, a); songGenre.remove(k); songGenre[k] = g
+                val ak = artistKey(a); if (ak.isNotEmpty() && ak !in artistGenre && Genres.ofArtist(a) == null) artistGenre[ak] = g
+            }
+            // que no crezca sin fin: se olvidan las más viejas
+            while (songGenre.size > 3000) songGenre.remove(songGenre.keys.first())
+            while (artistGenre.size > 1500) artistGenre.remove(artistGenre.keys.first())
+        }
+        changed()
+    }
+    fun chosenGenres(): List<String> = synchronized(this) { chosen.toList() }
+    fun setGenres(ids: List<String>) { synchronized(this) { chosen.clear(); chosen.addAll(ids) }; changed() }
+    fun genreScore(g: String) = synchronized(this) { eff(genreScores[g], System.currentTimeMillis()) + libG(g) }
+    /**
+     * Tus géneros en orden: los que elegiste pesan como un buen empujón y lo que escuchas hace el resto
+     * (un género que no elegiste pero escuchas mucho también aparece). Los que siempre saltas quedan fuera.
+     */
+    fun genreRanking(): List<String> = synchronized(this) {
+        val now = System.currentTimeMillis()
+        val ids = (chosen + genreScores.keys + libGenres.keys).distinct()
+        ids.map { it to eff(genreScores[it], now) + libG(it) + if (it in chosen) 4.0 else 0.0 }
+            .filter { it.second > 1.0 && Genres.byId(it.first) != null }
+            .sortedByDescending { it.second }.map { it.first }
+    }
+
+    /**
+     * Artistas para «Mezcla para ti», repartidos entre tus géneros (si no, el género que más escuchas se lo come todo):
+     * por turnos, uno de cada género en el orden de tus gustos. Si un género que elegiste aún no tiene artistas tuyos,
+     * entra uno de sus ejemplos para que empiece a aprender.
+     */
+    fun mixArtists(n: Int): List<String> {
+        val top = topArtists(40)
+        val order = genreRanking()
+        val groups = LinkedHashMap<String, ArrayDeque<String>>()
+        order.forEach { groups[it] = ArrayDeque() }
+        val other = ArrayDeque<String>()
+        top.forEach { a -> val g = genreOfArtist(a); if (g != null && g in groups) groups.getValue(g).addLast(a) else other.addLast(a) }
+        // géneros elegidos sin artistas tuyos todavía: un ejemplo al azar
+        groups.forEach { (g, q) -> if (q.isEmpty()) Genres.byId(g)?.artists?.shuffled()?.take(2)?.forEach { q.addLast(it) } }
+        val out = ArrayList<String>()
+        while (out.size < n && (groups.values.any { it.isNotEmpty() } || other.isNotEmpty())) {
+            groups.values.forEach { q -> if (out.size < n) q.removeFirstOrNull()?.let { if (out.none { o -> sameArtist(o, it) }) out += it } }
+            if (out.size < n) other.removeFirstOrNull()?.let { if (out.none { o -> sameArtist(o, it) }) out += it }
+        }
+        return out
     }
     fun blockArtist(artist: String) { synchronized(this) { noArtists += artistKey(artist) }; changed() }
     fun unblockArtist(key: String) { synchronized(this) { noArtists -= key }; changed() }
@@ -104,14 +172,33 @@ object Taste {
         songKey(title, artist) in noSongs || artistKey(artist) in noArtists
     }
 
+    // ---------- tu biblioteca: lo que guardaste también dice qué te gusta ----------
+    // (no se guarda en gustos.json: se vuelve a contar cada vez que cambia la biblioteca, así nunca suma doble)
+    private var libArtists: Map<String, Int> = emptyMap()
+    private var libGenres: Map<String, Int> = emptyMap()
+    /** Canciones de tu biblioteca (del teléfono y en línea guardadas): cuántas tienes de cada artista y de cada género */
+    fun setLibrary(items: List<Pair<String, String>>) {
+        val a = HashMap<String, Int>(); val g = HashMap<String, Int>()
+        items.forEach { (t, ar) ->
+            val k = artistKey(ar); if (k.isNotEmpty()) a.merge(k, 1, Int::plus)
+            genreOf(t, ar)?.let { g.merge(it, 1, Int::plus) }
+            rememberName(ar)
+        }
+        synchronized(this) { libArtists = a; libGenres = g }
+        changed(save = false)
+    }
+    // un empujón suave: 10 canciones de un artista pesan como un par de escuchas completas, nunca más que lo que escuchas
+    private fun libA(k: String) = ((libArtists[k] ?: 0) * 0.12).coerceAtMost(1.5)
+    private fun libG(g: String) = ((libGenres[g] ?: 0) * 0.08).coerceAtMost(3.0)
+
     // ---------- lo que usa ----------
     fun songScore(title: String, artist: String) = synchronized(this) { eff(songs[songKey(title, artist)], System.currentTimeMillis()) }
-    fun artistScore(artist: String) = synchronized(this) { eff(artists[artistKey(artist)], System.currentTimeMillis()) }
+    fun artistScore(artist: String) = synchronized(this) { val k = artistKey(artist); eff(artists[k], System.currentTimeMillis()) + libA(k) }
 
     /** Tus artistas con mejor nota (nombre como lo guardó la primera vez que sonó) */
     fun topArtists(n: Int): List<String> = synchronized(this) {
         val now = System.currentTimeMillis()
-        artists.entries.map { it.key to eff(it.value, now) }.filter { it.second > 0.8 && it.first !in noArtists && it.first !in UNKNOWN }
+        (artists.keys + libArtists.keys).map { it to eff(artists[it], now) + libA(it) }.filter { it.second > 0.8 && it.first !in noArtists && it.first !in UNKNOWN }
             .sortedByDescending { it.second }.take(n).map { names[it.first] ?: it.first }
     }
     private val names = HashMap<String, String>()
@@ -124,8 +211,12 @@ object Taste {
     fun <T> rank(list: List<T>, title: (T) -> String, artist: (T) -> String): List<T> {
         if (!::file.isInitialized) return list
         val ok = list.filter { !isNo(title(it), artist(it)) && songScore(title(it), artist(it)) > -1.5 }
-        val known = ok.filter { artistScore(artist(it)) > 0.3 }.sortedByDescending { artistScore(artist(it)) + songScore(title(it), artist(it)) * 0.5 }
-        val fresh = ok.filter { artistScore(artist(it)) <= 0.3 }
+        // el género también cuenta: entre dos parecidas va primero la de un género que te gusta (y lo elegido suma)
+        val chosenNow = chosenGenres().toSet()
+        fun gBoost(t: String, a: String): Double { val g = genreOf(t, a) ?: return 0.0; return genreScore(g).coerceIn(-5.0, 10.0) * 0.3 + if (g in chosenNow) 0.8 else 0.0 }
+        val known = ok.filter { artistScore(artist(it)) > 0.3 }.sortedByDescending { artistScore(artist(it)) + songScore(title(it), artist(it)) * 0.5 + gBoost(title(it), artist(it)) }
+        // las nuevas: primero las de tus géneros (sin perder el orden de la búsqueda entre iguales)
+        val fresh = ok.filter { artistScore(artist(it)) <= 0.3 }.sortedByDescending { gBoost(title(it), artist(it)) }
         if (known.isEmpty() || fresh.isEmpty()) return known + fresh
         val out = ArrayList<T>(ok.size)
         var k = 0; var f = 0
@@ -150,6 +241,7 @@ object Taste {
                 val s = song(id) ?: return@forEach
                 rememberName(s.artist)
                 bump(songs, songKey(s.title, s.artist), 0.6 * n.coerceAtMost(10)); bump(artists, artistKey(s.artist), 0.3 * n.coerceAtMost(10))
+                Genres.ofArtist(s.artist)?.let { bump(genreScores, it, 0.2 * n.coerceAtMost(10)) }
             }
             favs.forEach { id -> val s = song(id) ?: return@forEach; rememberName(s.artist); bump(songs, songKey(s.title, s.artist), 3.0); bump(artists, artistKey(s.artist), 1.0) }
         }
@@ -158,7 +250,8 @@ object Taste {
 
     fun summary(): Triple<Int, Int, Int> = synchronized(this) { Triple(songs.size, artists.size, noSongs.size + noArtists.size) }
     fun vetoed(): List<String> = synchronized(this) { noSongs.map { it.substringBefore('|') } }
-    fun clear() { synchronized(this) { songs.clear(); artists.clear(); noSongs.clear(); noArtists.clear(); names.clear() }; changed() }
+    // «Empezar de cero» borra lo aprendido, pero no los géneros que elegiste (esos los cambias en «Tus géneros»)
+    fun clear() { synchronized(this) { songs.clear(); artists.clear(); noSongs.clear(); noArtists.clear(); names.clear(); genreScores.clear(); songGenre.clear(); artistGenre.clear() }; changed() }
 
     // ---------- traer lo que escuchaste en YouTube o Spotify ----------
     /**
@@ -191,7 +284,10 @@ object Taste {
     private fun learn(title: String, artist: String, weight: Double, at: Long) {
         if (title.isBlank() || artist.isBlank()) return
         rememberName(artist)
-        synchronized(this) { bump(songs, songKey(title, artist), weight, at); bump(artists, artistKey(artist), weight * 0.5, at) }
+        synchronized(this) {
+            bump(songs, songKey(title, artist), weight, at); bump(artists, artistKey(artist), weight * 0.5, at)
+            Genres.ofArtist(artist)?.let { bump(genreScores, it, weight * 0.3, at) }   // el historial también dice qué géneros escuchas
+        }
     }
 
     private fun parse(text: String): Int {
@@ -243,9 +339,9 @@ object Taste {
 
     // ---------- guardar ----------
     private var saving = false
-    private fun changed() {
+    private fun changed(save: Boolean = true) {
         version.value++
-        if (!::file.isInitialized) return
+        if (!save || !::file.isInitialized) return
         synchronized(this) { if (saving) return; saving = true }
         // se guarda un momento después (si aprendió varias cosas seguidas, una sola vez)
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -258,10 +354,12 @@ object Taste {
         JSONObject().put("v", 1).put("seeded", seeded).put("songs", m(songs)).put("artists", m(artists))
             .put("noSongs", JSONArray(noSongs.toList())).put("noArtists", JSONArray(noArtists.toList()))
             .put("names", JSONObject(names as Map<*, *>))
+            .put("genres", JSONArray(chosen.toList())).put("gscores", m(genreScores))
+            .put("songGenre", JSONObject(songGenre as Map<*, *>)).put("artistGenre", JSONObject(artistGenre as Map<*, *>))
     }
 
     fun fromJson(o: JSONObject, merge: Boolean = false) = synchronized(this) {
-        if (!merge) { songs.clear(); artists.clear(); noSongs.clear(); noArtists.clear(); names.clear() }
+        if (!merge) { songs.clear(); artists.clear(); noSongs.clear(); noArtists.clear(); names.clear(); chosen.clear(); genreScores.clear(); songGenre.clear(); artistGenre.clear() }
         if (o.optBoolean("seeded")) seeded = true
         fun read(src: JSONObject?, into: HashMap<String, Score>) = src?.keys()?.forEach { k ->
             val a = src.optJSONArray(k) ?: return@forEach
@@ -273,6 +371,11 @@ object Taste {
         o.optJSONArray("noSongs")?.let { a -> for (i in 0 until a.length()) noSongs += a.optString(i) }
         o.optJSONArray("noArtists")?.let { a -> for (i in 0 until a.length()) noArtists += a.optString(i) }
         o.optJSONObject("names")?.let { n -> n.keys().forEach { k -> names[k] = n.optString(k) } }
+        // géneros: al cargar una copia, si aquí no habías elegido ninguno, se traen los de la copia
+        o.optJSONArray("genres")?.let { a -> if (chosen.isEmpty()) for (i in 0 until a.length()) chosen += a.optString(i) }
+        read(o.optJSONObject("gscores"), genreScores)
+        o.optJSONObject("songGenre")?.let { n -> n.keys().forEach { k -> songGenre.putIfAbsent(k, n.optString(k)) } }
+        o.optJSONObject("artistGenre")?.let { n -> n.keys().forEach { k -> artistGenre.putIfAbsent(k, n.optString(k)) } }
     }
 
     /** Al cargar una copia de seguridad */

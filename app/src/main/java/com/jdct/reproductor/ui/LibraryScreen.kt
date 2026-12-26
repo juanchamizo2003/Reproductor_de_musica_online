@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.rounded.Mic
@@ -539,7 +540,12 @@ fun BottomNav(vm: MainVM) {
         fun Tab(k: String, l: String, ic: androidx.compose.ui.graphics.vector.ImageVector, mod: Modifier = Modifier) {
             val on = vm.screen == k
             Column(Modifier.weight(1f).then(mod).clickable { vm.screen = k; if (k != "library") vm.endSel(); if (k == "download") vm.tipOnce("download") }.padding(top = 10.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(ic, null, tint = if (on) P.rose else P.muted)
+                // versión nueva: un puntito discreto en «Ajustes» hasta que actualices
+                val dot = k == "settings" && com.jdct.reproductor.data.Extras.update != null
+                Box {
+                    Icon(ic, if (dot) "Ajustes: hay una versión nueva" else null, tint = if (on) P.rose else P.muted)
+                    if (dot) Box(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp).size(9.dp).clip(CircleShape).background(P.rose))
+                }
                 Text(l, color = if (on) P.fg else P.muted, fontSize = capSp(11.5f), maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 3.dp))
             }
         }

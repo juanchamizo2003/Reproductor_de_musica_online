@@ -645,10 +645,12 @@ private fun DlSongRow(vm: MainVM, s: Song, onClick: () -> Unit, onLong: () -> Un
 private fun Idle(vm: MainVM, data: Data, act: DlActions, onPick: (String) -> Unit) {
     // «Para ti»: lo arma tu propio gusto (lo que escuchas completo, favoritas y lo que importaste)
     val tv by com.jdct.reproductor.data.Taste.version.collectAsState()
-    val top = remember(tv) { com.jdct.reproductor.data.Taste.topArtists(8) }
+    // los artistas de la mezcla ya vienen repartidos entre tus géneros
+    val top = remember(tv) { com.jdct.reproductor.data.Taste.mixArtists(8) }
     // directo a «Para ti» (el buscador ya dice qué se puede buscar; las recientes salen al tocarlo)
     ImportBar(vm)   // solo se ve mientras se pasa una lista de Spotify
     if (top.isNotEmpty()) ForYou(vm, top)
+    GenresRow(vm)
     RecentAndRecs(vm, data, act)
     Moments(vm)
 }

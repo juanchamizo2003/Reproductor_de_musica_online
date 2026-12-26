@@ -90,6 +90,8 @@ sealed interface Sheet {
     data object DesignSave : Sheet
     data object DesignAll : Sheet
     data object Learn : Sheet
+    /** «Tus géneros»: elegir en qué géneros se enfoca el algoritmo */
+    data object GenrePick : Sheet
     data object FocusMode : Sheet
     data object AutoDesign : Sheet
     data object AiModel : Sheet
@@ -934,10 +936,16 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         // ¿hay una versión nueva en GitHub? (una vez al día, sin molestar al abrir)
         viewModelScope.launch {
             delay(6000)
-            val u = runCatching { com.jdct.reproductor.data.Extras.checkUpdate(ctx) }.getOrNull()
-            if (u != null && !com.jdct.reproductor.data.Extras.updateShown && onbStep < 0 && tourStep < 0) {
-                com.jdct.reproductor.data.Extras.updateShown = true
-                toast("Hay una versión nueva de Música (${u.version})", "Ver") { sheet = Sheet.Update }
+            val X = com.jdct.reproductor.data.Extras
+            val u = runCatching { X.checkUpdate(ctx) }.getOrNull()
+            // aviso tranquilo: un mensaje corto una sola vez por versión; después queda el puntito en «Ajustes»
+            // y la tarjeta arriba de Ajustes hasta que actualices (nada se abre solo ni interrumpe la música)
+            if (u != null && X.shouldTellUpdate(u.version) && onbStep < 0 && tourStep < 0) {
+                // si estás en medio de algo (un panel abierto), se espera a que termines
+                var waited = 0
+                while ((sheet != null || pages.isNotEmpty()) && waited < 120) { delay(1000); waited++ }
+                X.toldUpdate(u.version); X.updateShown = true
+                toast("Música ${u.version} está disponible. Se instala encima, sin borrar nada", "Ver") { sheet = Sheet.Update }
             }
         }
         // cuando cambia la canción, el agente busca su letra si no tiene
@@ -1011,6 +1019,22 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             val inQueue = queue.toSet()
             fun isNew(it: com.jdct.reproductor.data.YtItem) = com.jdct.reproductor.data.Online.idFor(it.url) !in inQueue
             val key = s.artist.lowercase().trim()
+            // 0) vienes de una mezcla de género y sigue sonando ese género: más de ese género
+            val T = com.jdct.reproductor.data.Taste
+            val rg = radioGenre?.let { com.jdct.reproductor.data.Genres.byId(it) }
+            if (rg != null && T.genreOf(s.title, s.artist) == rg.id) {
+                val more = genreSongs(rg, inQueue, 15).shuffled()
+                if (more.size >= 3) {
+                    T.tagGenre(rg.id, more.map { it.title to it.artist })
+                    val ids = com.jdct.reproductor.data.Online.registerAll(more)
+                    val cc = controller ?: return@launch
+                    val gone = trimPlayed(cc)
+                    cc.addMediaItems(ids.map(Items::stub))
+                    unshuffled = unshuffled?.let { u -> u.filter { it !in gone } + ids }; saveShuffle()
+                    toast("Sigue sonando: más de ${rg.name}")
+                    return@launch
+                }
+            }
             // 1) más del mismo artista (la primera vez); 2) si ya se pusieron o no quedan nuevas, parecidas de otros artistas
             var fresh = emptyList<com.jdct.reproductor.data.YtItem>()
             if (key !in radioArtists) {
@@ -1067,8 +1091,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun forYou(artist: String? = null) {
         if (forYouBusy != null) return
         com.jdct.reproductor.data.Online.blocked(ctx)?.let { toast(it); return }
-        val who = artist?.let { listOf(it) } ?: com.jdct.reproductor.data.Taste.topArtists(8)
-        if (who.isEmpty()) { toast("Escucha un poco más y aquí aparecerán mezclas para ti"); return }
+        // la mezcla reparte entre tus géneros (y si elegiste géneros pero aún no escuchas mucho, arranca con sus artistas)
+        val who = artist?.let { listOf(it) } ?: com.jdct.reproductor.data.Taste.mixArtists(8)
+        if (who.isEmpty()) { toast("Elige tus géneros o escucha un poco más y aquí aparecerán mezclas para ti"); return }
+        if (artist == null) radioGenre = null
         forYouBusy = artist ?: "mix"
         viewModelScope.launch {
             try {
@@ -1089,6 +1115,56 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 playIds(ids, ids.first())
                 playerOpen = true
                 toast(if (artist != null) "Radio de $artist" else "Mezcla para ti: ${ids.size} canciones")
+            } finally { forYouBusy = null }
+        }
+    }
+
+    /** La última mezcla de género que pusiste: la radio sigue con ese género mientras suenen canciones de él */
+    private var radioGenre: String? = null
+
+    /**
+     * Canciones de un género, ordenadas por tus gustos: búsquedas típicas del género + tus artistas de ese género
+     * (los que más escuchas) + algunos de sus ejemplos para descubrir. Nunca lo que marcaste con «No me gusta».
+     */
+    private suspend fun genreSongs(g: com.jdct.reproductor.data.Genre, skip: Set<Long> = emptySet(), max: Int = 40): List<com.jdct.reproductor.data.YtItem> {
+        val T = com.jdct.reproductor.data.Taste
+        val Y = com.jdct.reproductor.data.YtDownloader
+        val O = com.jdct.reproductor.data.Online
+        fun ok(l: List<com.jdct.reproductor.data.YtItem>) = l.filter { it.kind != "album" && it.kind != "artist" && it.durationSec in 60..600 }
+        // tus artistas que son de este género (por los ejemplos o porque ya sonaron en esta mezcla)
+        val mine = T.topArtists(40).filter { T.genreOfArtist(it) == g.id }.take(3)
+        val sample = g.artists.filter { a -> mine.none { T.sameArtist(it, a) } }.shuffled().take(if (mine.isEmpty()) 4 else 2)
+        val queries = g.queries.shuffled().take(2)
+        val found = kotlinx.coroutines.coroutineScope {
+            val byArtist = (mine + sample).map { a ->
+                async(kotlinx.coroutines.Dispatchers.IO) { ok(runCatching { Y.search(a, "songs").items }.getOrDefault(emptyList())).filter { T.sameArtist(it.artist, a) }.take(6) }
+            }
+            val byQuery = queries.map { q -> async(kotlinx.coroutines.Dispatchers.IO) { ok(runCatching { Y.search(q, "songs").items }.getOrDefault(emptyList())).take(15) } }
+            (byArtist + byQuery).flatMap { it.await() }
+        }.filter { O.idFor(it.url) !in skip }.distinctBy { O.idFor(it.url) }
+        // no más de 4 por artista (si no, una búsqueda llena la mezcla con uno solo)
+        val per = HashMap<String, Int>()
+        return T.rank(found, { it.title }, { it.artist }).filter { per.merge(T.artistKey(it.artist), 1, Int::plus)!! <= 4 }.take(max)
+    }
+
+    /** Mezcla de un género (desde «Para ti» › Tus géneros). Al terminar, la radio sigue con ese género. */
+    fun genreMix(id: String) {
+        if (forYouBusy != null) return
+        com.jdct.reproductor.data.Online.blocked(ctx)?.let { toast(it); return }
+        val g = com.jdct.reproductor.data.Genres.byId(id) ?: return
+        forYouBusy = "g:$id"
+        viewModelScope.launch {
+            try {
+                val list = genreSongs(g).shuffled()
+                if (list.isEmpty()) { toast("No pude armar la mezcla. Revisa tu internet"); return@launch }
+                // así aprende: lo que escuches completo de aquí suma a este género (y conoce a sus artistas)
+                com.jdct.reproductor.data.Taste.tagGenre(g.id, list.map { it.title to it.artist })
+                list.forEach { com.jdct.reproductor.data.Taste.rememberName(it.artist) }
+                val ids = com.jdct.reproductor.data.Online.registerAll(list)
+                radioGenre = g.id
+                playIds(ids, ids.first())
+                playerOpen = true
+                toast("Mezcla de ${g.name}: ${ids.size} canciones")
             } finally { forYouBusy = null }
         }
     }

@@ -291,6 +291,65 @@ fun WhatsNewSheet(vm: MainVM, version: String) {
     Btn("Entendido", "pri", modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) { vm.sheet = null }
 }
 
+// ================= tus géneros =================
+
+/** Elegir los géneros en los que se enfoca el algoritmo (se pueden elegir varios; el orden es el de los toques) */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun GenrePickSheet(vm: MainVM) {
+    val T = com.jdct.reproductor.data.Taste
+    val pick = remember { androidx.compose.runtime.mutableStateListOf<String>().apply { addAll(T.chosenGenres()) } }
+    SheetTitle("Tus géneros")
+    Hint("Elige los que te gustan. «Para ti» reparte sus mezclas entre ellos y cada uno tiene su propia mezcla. " +
+        "Lo que escuchas completo, tus favoritas y «No me gusta» siguen afinando el algoritmo.", Modifier.padding(bottom = 12.dp))
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        com.jdct.reproductor.data.Genres.ALL.forEach { g ->
+            val on = g.id in pick
+            TabChip(if (on) "✓ ${g.name}" else g.name, on) { if (on) pick.remove(g.id) else pick.add(g.id) }
+        }
+    }
+    // lo que la app aprendió solita (aunque no lo hayas elegido)
+    val learned = remember { T.genreRanking().filter { it !in T.chosenGenres() }.take(3) }
+    if (learned.isNotEmpty()) Hint("Por lo que escuchas también te gusta: " + learned.joinToString(", ") { com.jdct.reproductor.data.Genres.name(it) },
+        Modifier.padding(top = 12.dp))
+    Btn(if (pick.isEmpty()) "Listo" else "Guardar (${pick.size})", "pri", modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+        T.setGenres(pick.toList()); vm.sheet = null
+        vm.toast(if (pick.isEmpty()) "Sin géneros: el algoritmo sigue solo con lo que escuchas" else "Listo: «Para ti» se enfoca en tus géneros")
+    }
+}
+
+/** En «Para ti»: una mezcla por cada uno de tus géneros (o la invitación a elegirlos) */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun GenresRow(vm: MainVM) {
+    val T = com.jdct.reproductor.data.Taste
+    val tv by T.version.collectAsState()
+    val order = remember(tv) { T.genreRanking() }
+    Column(Modifier.fillMaxWidth().padding(top = 22.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Tus géneros", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(if (order.isEmpty()) "Dile al algoritmo qué te gusta" else "Una mezcla de cada uno, con tus gustos",
+                    color = P.muted, fontSize = 12.5.sp)
+            }
+            Text(if (order.isEmpty()) "Elegir" else "Cambiar", color = P.fg, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(P.surface2).clickable { vm.sheet = Sheet.GenrePick }.padding(horizontal = 12.dp, vertical = 7.dp))
+        }
+        if (order.isEmpty()) {
+            // sin géneros: una tarjeta grande para que se note
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp)).background(P.surface2).clickable { vm.sheet = Sheet.GenrePick }.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Reguetón, salsa, vallenato, rock… Elige los tuyos y las mezclas se ajustan desde hoy", color = P.fg, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            }
+        } else androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            order.forEach { id ->
+                val n = com.jdct.reproductor.data.Genres.name(id)
+                TabChip(if (vm.forYouBusy == "g:$id") "$n…" else n, false) { vm.genreMix(id) }
+            }
+        }
+    }
+}
+
 // ================= historial por día =================
 
 @Composable

@@ -2,6 +2,7 @@
 package com.jdct.reproductor.ui
 
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.material.icons.rounded.Tune
 
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Alarm
@@ -165,6 +166,17 @@ fun SettingsScreen(vm: MainVM, d: Data) {
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().verticalScroll(sc).padding(horizontal = 16.dp)) {
         Text("Ajustes", color = P.fg, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+        // versión nueva: una tarjeta arriba (sin abrir nada sola); se va cuando actualizas
+        com.jdct.reproductor.data.Extras.update?.let { u ->
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp).clip(RoundedCornerShape(16.dp)).background(P.rose.copy(alpha = 0.12f))
+                .clickable { vm.sheet = Sheet.Update }.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.SystemUpdate, null, tint = P.rose)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text("Música ${u.version} está disponible", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Toca para ver qué trae. Se instala encima, sin borrar nada", color = P.muted, fontSize = 12.5.sp)
+                }
+            }
+        }
 
         SectionTitle("Qué aparece en la biblioteca")
         Group {
@@ -1024,6 +1036,11 @@ private fun TasteGroup(vm: MainVM) {
         SetRow(Icons.Rounded.Favorite, if (top.isEmpty()) "Aún aprendiendo" else "Te gusta: " + top.joinToString(", "),
             if (songs == 0) "Escucha canciones completas, marca favoritas o usa «No me interesa»: la radio y «Para ti» se van ajustando"
             else "$songs canciones y $artists artistas aprendidos" + if (no > 0) " · $no que no te interesan" else "")
+        GroupDivider()
+        // los géneros en los que se enfoca el algoritmo
+        val gs = remember(tv) { T.chosenGenres() }
+        SetRow(Icons.Rounded.Tune, "Tus géneros", if (gs.isEmpty()) "Elige qué géneros te gustan para que las mezclas se enfoquen en ellos"
+            else gs.joinToString(", ") { com.jdct.reproductor.data.Genres.name(it) }, chevron = true) { vm.sheet = Sheet.GenrePick }
         GroupDivider()
         SetRow(Icons.Rounded.Download, "Traer mi historial de YouTube o Spotify", "Así la app ya sabe qué te gusta (sin iniciar sesión)", chevron = true) { help = true }
         if (songs > 0 || no > 0) {
