@@ -61,5 +61,21 @@ fun JdctTheme(theme: String, content: @Composable () -> Unit) {
             isAppearanceLightNavigationBars = !dark
         }
     }
-    CompositionLocalProvider(LocalPal provides p) { MaterialTheme(colorScheme = scheme, content = content) }
+    val tv = com.jdct.reproductor.Tv.on(view.context)
+    CompositionLocalProvider(LocalPal provides p) {
+        MaterialTheme(colorScheme = scheme) {
+            // televisor: lo que tiene el foco del control remoto se marca bien claro (de lejos no se veía)
+            if (tv) TvFocus(dark, content) else content()
+        }
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun TvFocus(dark: Boolean, content: @Composable () -> Unit) {
+    val cfg = androidx.compose.material3.RippleConfiguration(
+        color = if (dark) Color.White else Color.Black,
+        rippleAlpha = androidx.compose.material.ripple.RippleAlpha(draggedAlpha = 0.16f, focusedAlpha = 0.34f, hoveredAlpha = 0.12f, pressedAlpha = 0.24f),
+    )
+    CompositionLocalProvider(androidx.compose.material3.LocalRippleConfiguration provides cfg, content = content)
 }

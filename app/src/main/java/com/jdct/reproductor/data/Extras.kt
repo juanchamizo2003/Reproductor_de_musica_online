@@ -152,6 +152,11 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.8" to listOf(
+            "Ahora funciona en Android TV y TV box: aparece en el inicio del televisor con su propio banner",
+            "Se maneja con el control remoto: lo que eliges se resalta y puedes moverte con las flechas",
+            "En el televisor se ve siempre acostada",
+        ),
         "10.7" to listOf(
             "La app abre mucho más rápido: unas 3 veces más rápido que antes",
             "Al abrir, vuelve la canción que estabas escuchando (antes a veces salía «Reproducción aleatoria»)",

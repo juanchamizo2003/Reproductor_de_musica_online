@@ -96,6 +96,7 @@ import com.jdct.reproductor.ui.TourOverlay
 import com.jdct.reproductor.ui.Onboarding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -108,8 +109,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // tableta: también se usa acostada (en el celular sigue siempre vertical)
-        if (resources.configuration.smallestScreenWidthDp >= 600) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        // televisor: siempre acostada · tableta: también se usa acostada (en el celular sigue siempre vertical)
+        if (Tv.on(this)) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else if (resources.configuration.smallestScreenWidthDp >= 600) requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         handle(intent)
         setContent {
             val st by Store.settings.collectAsState()
@@ -246,7 +248,8 @@ private fun MainContent(vm: MainVM) {
             Store.updateSettings { it.copy(battDenied = it.battDenied + 1) }
     }
     LaunchedEffect(st.onboarded, tourOn) {
-        if (!st.onboarded || tourOn || battShown || Store.settings.value.battDenied >= 3) return@LaunchedEffect
+        // en el televisor no hay ahorro de batería que pedir (está siempre enchufado)
+        if (!st.onboarded || tourOn || battShown || Store.settings.value.battDenied >= 3 || Tv.on(ctx)) return@LaunchedEffect
         delay(1500)
         val pm = ctx.getSystemService(PowerManager::class.java)
         if (pm?.isIgnoringBatteryOptimizations(ctx.packageName) != true) {
@@ -474,6 +477,8 @@ private fun MainContent(vm: MainVM) {
         // cualquier toque cuenta como actividad (para el protector de pantalla); no se consume
         awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); vm.lastTouch = System.currentTimeMillis() } }
     }) {
+        // televisor: el reproductor y las páginas toman el foco al abrirse y no lo dejan salir (ver tvKeepFocus)
+        val tvMode = remember { Tv.on(ctx) }
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).statusBarsPadding()) {
                 // Biblioteca y Ajustes: se desliza y se desvanece (sin saltos)
@@ -496,7 +501,9 @@ private fun MainContent(vm: MainVM) {
             else if (vm.selMode && (vm.screen == "library" || (vm.screen == "download" && vm.selScope != null))) SelBar(vm, data) else MiniPlayer(vm, data)
             BottomNav(vm)
         }
-        AnimatedVisibility(vm.playerOpen, enter = slideInVertically { it }, exit = slideOutVertically { it }) { PlayerScreen(vm, data) }
+        AnimatedVisibility(vm.playerOpen, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+            Box(if (tvMode) Modifier.tvKeepFocus() else Modifier) { PlayerScreen(vm, data) }
+        }
         // páginas (Filtros, Cola, Personalizar...): entran desde la derecha y al volver salen hacia la derecha
         val prevDepth = remember { mutableIntStateOf(0) }
         val forward = vm.pages.size >= prevDepth.intValue
@@ -510,7 +517,16 @@ private fun MainContent(vm: MainVM) {
                 forward -> (androidx.compose.animation.slideInHorizontally(t) { it / 3 } + androidx.compose.animation.fadeIn(f)) togetherWith (androidx.compose.animation.slideOutHorizontally(t) { -it / 8 } + androidx.compose.animation.fadeOut(f))
                 else -> (androidx.compose.animation.slideInHorizontally(t) { -it / 8 } + androidx.compose.animation.fadeIn(f)) togetherWith (androidx.compose.animation.slideOutHorizontally(t) { it / 3 } + androidx.compose.animation.fadeOut(f))
             }.apply { targetContentZIndex = if (forward || initialState == null) 1f else 0f }
-        }, label = "paginas") { pk -> if (pk != null) PageHost(vm, data, pk) }
+        }, label = "paginas") { pk ->
+            if (pk != null) {
+                if (tvMode) {
+                    // televisor: al abrir una página el foco entra a ella (si no, se quedaba en la pantalla de atrás)
+                    val fr = remember { androidx.compose.ui.focus.FocusRequester() }
+                    LaunchedEffect(pk) { delay(350); runCatching { fr.requestFocus() } }
+                    Box(Modifier.focusRequester(fr).tvKeepFocus()) { PageHost(vm, data, pk) }
+                } else PageHost(vm, data, pk)
+            }
+        }
         // Avisos arriba y breves; fondo casi sólido para que no se mezclen con el título de abajo
         SnackbarHost(vm.snack, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp, start = 16.dp, end = 16.dp)) {
             // tarjeta compacta (no una píldora gigante): esquinas suaves, letra chica, el botón a la derecha
@@ -530,7 +546,14 @@ private fun MainContent(vm: MainVM) {
         }
         vm.tip?.let { if (vm.tourStep < 0) TipCard(vm, it) }
         TourOverlay(vm, data)
-        if (vm.onbStep >= 0) Onboarding(vm, data)
+        if (vm.onbStep >= 0) {
+            if (tvMode) {
+                // televisor: la bienvenida toma el foco del control remoto (si no, quedaba en la pantalla de atrás)
+                val fr = remember { androidx.compose.ui.focus.FocusRequester() }
+                LaunchedEffect(vm.onbStep) { delay(350); runCatching { fr.requestFocus() } }
+                Box(Modifier.fillMaxSize().focusRequester(fr).tvKeepFocus()) { Onboarding(vm, data) }
+            } else Onboarding(vm, data)
+        }
         if (vm.carMode) CarScreen(vm, data)
         if (vm.saver || vm.saverLock) Screensaver(vm, data)
     }

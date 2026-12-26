@@ -125,6 +125,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -154,6 +155,10 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
     if (s == null) { if (edit == null) LaunchedEffect(Unit) { vm.playerOpen = false }; return }
     val fav = s.id in d.favs
     val view = androidx.compose.ui.platform.LocalView.current
+    // televisor: al abrir el reproductor, el control remoto queda sobre el botón de reproducir
+    val tvCtx = androidx.compose.ui.platform.LocalContext.current
+    val tvPlayFr = remember { if (edit == null && com.jdct.reproductor.Tv.on(tvCtx)) androidx.compose.ui.focus.FocusRequester() else null }
+    if (tvPlayFr != null) LaunchedEffect(Unit) { kotlinx.coroutines.delay(400); runCatching { tvPlayFr.requestFocus() } }
     // (la pantalla encendida con el candado se maneja en MainActivity)
     val style = d.st.playerStyle
     val futur = style == "futur"
@@ -362,6 +367,7 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                                     else -> Modifier.drawBehind { drawCircle(Brush.radialGradient(listOf(c1.copy(alpha = 0.45f), Color.Transparent), center, size.minDimension * 0.75f), size.minDimension * 0.75f) }
                                 })
                                 .clip(pShape).background(pBg)
+                                .then(if (tvPlayFr != null) Modifier.focusRequester(tvPlayFr) else Modifier)
                                 .bounceClick(bnc) { vm.toggle { emptyList() } },
                             contentAlignment = Alignment.Center,
                         ) {

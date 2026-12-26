@@ -175,6 +175,11 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     /** El tutorial se abrió desde Ajustes › Aprende a usar: al terminar se vuelve a esa lista */
     var fromLearn = false
     fun startTour(topic: String = "basico", chapter: Boolean = false, learn: Boolean = false) {
+        // televisor: el recorrido guiado pide tocar partes de la pantalla; con el control remoto no se puede seguir
+        if (com.jdct.reproductor.Tv.on(ctx)) {
+            if (!Store.settings.value.onboarded) Store.updateSettings { it.copy(onboarded = true) }
+            tourStep = -1; return
+        }
         fromLearn = learn
         val s0 = Store.settings.value
         // tutorial completo la primera vez: se arma la lista de capítulos
@@ -205,7 +210,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     /** La primera vez que entras a una opción: su mini tutorial (o una nota corta si no tiene). */
     fun tipOnce(k: String) {
         val st = Store.settings.value
-        if (tourStep >= 0 || !st.onboarded) return
+        if (tourStep >= 0 || !st.onboarded || com.jdct.reproductor.Tv.on(ctx)) return   // en el televisor no salen consejos flotantes
         if (k !in MINI_TOURS && k !in TIPS) return
         if (k in st.tipsSeen) return
         Store.updateSettings { it.copy(tipsSeen = it.tipsSeen + k) }

@@ -544,9 +544,19 @@ fun BottomNav(vm: MainVM) {
             }
         }
         Tab("library", "Biblioteca", Icons.Rounded.Headphones)
+        // televisor: al cerrar el reproductor, el control remoto vuelve a «Reproductor» (no a una fila cualquiera de la lista)
+        val tvCtx = androidx.compose.ui.platform.LocalContext.current
+        val playerFr = androidx.compose.runtime.remember { if (com.jdct.reproductor.Tv.on(tvCtx)) androidx.compose.ui.focus.FocusRequester() else null }
+        if (playerFr != null) {
+            var wasOpen by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+            androidx.compose.runtime.LaunchedEffect(vm.playerOpen) {
+                if (wasOpen && !vm.playerOpen) { kotlinx.coroutines.delay(350); runCatching { playerFr.requestFocus() } }
+                wasOpen = vm.playerOpen
+            }
+        }
         // Abre el reproductor completo (si no suena nada, empieza en aleatorio). Mismo tamaño que las demás pestañas.
         Column(
-            Modifier.weight(1f).tourTarget(vm, "navplayer").clickable {
+            Modifier.weight(1f).tourTarget(vm, "navplayer").then(if (playerFr != null) Modifier.focusRequester(playerFr) else Modifier).clickable {
                 vm.endSel()
                 if (vm.curId != null) { vm.pages.clear(); vm.playerOpen = true } else { vm.screen = "library"; vm.pendingShuffle = true }
             }.padding(top = 10.dp, bottom = 8.dp),
