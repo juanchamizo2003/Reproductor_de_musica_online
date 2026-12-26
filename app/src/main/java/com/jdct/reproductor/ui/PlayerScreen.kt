@@ -258,8 +258,12 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
             }
             // Sin desplazamiento: la portada usa el espacio que sobra y los controles siempre se ven completos
             val refl = futur && pfx.reflect && !showLyr
-            Column(Modifier.weight(1f).padding(horizontal = 24.dp)) {
-                Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp, bottom = if (refl) 70.dp else 18.dp), contentAlignment = Alignment.Center) {
+            // pantalla ancha (televisor, celular acostado): portada a la izquierda y lo demás a la derecha;
+            // si no, la portada quedaba diminuta arriba porque casi no le sobraba alto
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val wide = edit == null && maxWidth > maxHeight * 1.25f
+            val coverPart: @Composable (Modifier) -> Unit = { cm ->
+                Box(cm, contentAlignment = Alignment.Center) {
                     Box(
                         (if (showLyr) Modifier.fillMaxWidth() else Modifier.fillMaxWidth(minOf(pfx.cov / 100f, if (futur && pfx.animated()) 1f / fxExtent(pfx) else 1f)).widthIn(max = if (pfx.cov >= 100) 2000.dp else (4 * pfx.cov).dp))
                             .aspectRatio(1f, matchHeightConstraintsFirst = true)
@@ -298,6 +302,8 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                         }
                     }
                 }
+            }
+            val restPart: @Composable () -> Unit = {
                 if (!(showLyr && vm.lyrFull)) Row(Modifier.tourTarget(vm, "ptitle").then(closeDrag), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f)) {
                         val ts = pfxTitleSp(pfx) * (if (s.title.length > 40) 0.86f else 1f)
@@ -397,6 +403,15 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                     }
                 }
                 else Box(Modifier.height(6.dp))
+            }
+            if (wide) Row(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                coverPart(Modifier.weight(0.42f).fillMaxHeight().padding(top = 4.dp, bottom = if (refl) 60.dp else 16.dp, end = 32.dp))
+                Column(Modifier.weight(0.58f).fillMaxHeight(), verticalArrangement = Arrangement.Center) { restPart() }
+            }
+            else Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+                coverPart(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp, bottom = if (refl) 70.dp else 18.dp))
+                restPart()
+            }
             }
         }
         if (edit == null) QueuePanel(vm, d, qH, qScope, fullH, halfH)

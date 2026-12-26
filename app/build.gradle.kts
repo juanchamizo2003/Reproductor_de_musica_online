@@ -1,4 +1,4 @@
-﻿import java.util.Properties
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -19,8 +19,8 @@ android {
         applicationId = "com.jdct.reproductor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 113
-        versionName = "10.8"
+        versionCode = 114
+        versionName = "10.9"
         // Whisper (letras con IA sin internet): solo celulares de 64 bits (la gran mayorÃ­a)
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

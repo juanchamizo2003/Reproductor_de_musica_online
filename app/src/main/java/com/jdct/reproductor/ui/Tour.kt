@@ -108,6 +108,8 @@ data class TourStep(
 
 /** Temas de «Aprende a usar». */
 /** Capítulos del tutorial completo, en orden */
+/** Capítulos que se hacen dentro del reproductor: sin canciones no se pueden hacer */
+val SONG_TOPICS = setOf("reproductor", "letra", "cola", "personalizar")
 val FULL_CHAPTERS = listOf("basico", "listas", "descargar", "ajustes", "reproductor", "letra", "cola")
 
 val TOUR_TOPICS = linkedMapOf(
@@ -825,6 +827,18 @@ fun TourOverlay(vm: MainVM, d: Data) {
             return@LaunchedEffect
         }
         if (vm.curId == null && d.lib.isNotEmpty()) vm.shuffleQuiet(d.lib.map { it.id })
+        // sin ninguna canción no hay reproductor que abrir: esos pasos (y los capítulos del reproductor) se saltan
+        if (vm.curId == null) {
+            if (i == 0 && vm.tourTopic in SONG_TOPICS) {
+                if (!vm.inChapters) vm.toast("Primero agrega canciones: este tutorial se hace con el reproductor")
+                vm.endTour(done = true)
+                return@LaunchedEffect
+            }
+            if (st.place == "player" || st.key == "mini") {
+                vm.tourStep = if (vm.tourDir < 0) (i - 1).coerceAtLeast(0) else (i + 1).coerceAtMost(vm.tour.lastIndex)
+                return@LaunchedEffect
+            }
+        }
         // tutorial de la letra: si la canción puesta no tiene letra, se pone una que sí (solo si no está sonando nada)
         if (i == 0 && vm.tourTopic == "letra" && !vm.isPlaying && vm.curId?.let { com.jdct.reproductor.data.LyricsRepo.has(it) } != true) {
             val pick = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { d.lib.firstOrNull { com.jdct.reproductor.data.LyricsRepo.has(it.id) } }
