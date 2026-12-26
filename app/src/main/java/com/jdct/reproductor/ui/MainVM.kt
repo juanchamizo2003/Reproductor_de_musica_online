@@ -92,6 +92,7 @@ sealed interface Sheet {
     data object Learn : Sheet
     /** «Tus géneros»: elegir en qué géneros se enfoca el algoritmo */
     data object GenrePick : Sheet
+    data object Cast : Sheet
     data object FocusMode : Sheet
     data object AutoDesign : Sheet
     data object AiModel : Sheet
@@ -913,6 +914,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     init {
         repairNames1()
+        // televisor: se anuncia en el Wi-Fi para que el celular le mande música
+        if (com.jdct.reproductor.Tv.on(ctx)) viewModelScope.launch { kotlinx.coroutines.yield(); com.jdct.reproductor.Cast.startReceiving(ctx, castReceiver) }
         // tus gustos: la primera vez arrancan con lo que ya se sabía (veces escuchadas y favoritas)
         viewModelScope.launch { Library.loaded.first { it }; com.jdct.reproductor.data.Taste.seed(Store.plays.value, Store.favorites.value.toSet()) { Library.byId(it) } }
         connect()
@@ -1358,6 +1361,132 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         future?.let { MediaController.releaseFuture(it) }
+        com.jdct.reproductor.Cast.stopReceiving(ctx)
+        com.jdct.reproductor.Cast.stopDiscovery(ctx)
+    }
+
+    // ---------- reproducir en el televisor ----------
+    /** Televisores encontrados en el Wi-Fi */
+    val castDevices = androidx.compose.runtime.mutableStateListOf<com.jdct.reproductor.Cast.Device>()
+    /** El televisor al que se mandó la música (nulo = suena aquí) */
+    var castTarget by mutableStateOf<com.jdct.reproductor.Cast.Device?>(null); private set
+    /** Lo que suena en ese televisor (se pregunta seguido mientras la ventana está abierta) */
+    var castState by mutableStateOf<com.jdct.reproductor.Cast.State?>(null); private set
+    var castBusy by mutableStateOf(false); private set
+
+    fun castSearch(on: Boolean) {
+        if (on) com.jdct.reproductor.Cast.discover(ctx) { list -> castDevices.clear(); castDevices.addAll(list) }
+        else com.jdct.reproductor.Cast.stopDiscovery(ctx)
+    }
+
+    /** Manda al televisor la que suena (en el mismo segundo) y las que siguen; aquí se pausa */
+    fun castTo(d: com.jdct.reproductor.Cast.Device) {
+        val c = controller ?: return
+        val cur = curId ?: run { toast("Pon una canción primero"); return }
+        val q = queue.ifEmpty { listOf(cur) }
+        val from = q.indexOf(cur).coerceAtLeast(0)
+        val items = q.drop(from).take(41).mapNotNull { id ->
+            val s = Library.byId(id) ?: return@mapNotNull null
+            com.jdct.reproductor.Cast.Item(com.jdct.reproductor.data.Online.url(id).orEmpty(), s.title, s.artist, s.durationMs / 1000,
+                com.jdct.reproductor.data.Online.item(id)?.thumb)
+        }
+        if (items.isEmpty()) return
+        val pos = c.currentPosition
+        castBusy = true
+        viewModelScope.launch {
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.jdct.reproductor.Cast.send(d, items, 0, pos, com.jdct.reproductor.Cast.deviceName(ctx))
+            }
+            castBusy = false
+            if (!ok) { toast("${d.name} no respondió. Abre Música en el televisor y que estén en el mismo Wi-Fi"); return@launch }
+            controller?.pause()
+            castTarget = d
+            toast("Sonando en ${d.name}")
+        }
+    }
+
+    fun castCommand(cmd: String) {
+        val d = castTarget ?: return
+        viewModelScope.launch {
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.Cast.command(d, cmd) }
+            if (!ok) toast("${d.name} no respondió")
+            kotlinx.coroutines.delay(600); castPoll()
+        }
+    }
+
+    suspend fun castPoll() {
+        val d = castTarget ?: return
+        castState = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.Cast.state(d) }
+    }
+
+    /** Vuelve a sonar aquí, en la canción y el segundo en que iba el televisor (y el televisor se pausa) */
+    fun castBack() {
+        val d = castTarget ?: return
+        viewModelScope.launch {
+            val st = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.Cast.state(d).also { com.jdct.reproductor.Cast.command(d, "pause") } }
+            castTarget = null; castState = null
+            val c = controller ?: return@launch
+            if (st != null) {
+                val key = com.jdct.reproductor.data.NameClean.ascii(st.title.lowercase())
+                val i = queue.indexOfFirst { id -> Library.byId(id)?.title?.let { com.jdct.reproductor.data.NameClean.ascii(it.lowercase()) } == key }
+                if (i >= 0) c.seekTo(i, st.posMs) else if (st.title.isNotBlank()) c.seekTo(st.posMs)
+            }
+            c.prepare(); c.play()
+            toast("Sonando otra vez en este celular")
+        }
+    }
+
+    fun castForget() { castTarget = null; castState = null }
+
+    /** Televisor: lo que llega del celular */
+    private val castReceiver by lazy { object : com.jdct.reproductor.Cast.Receiver {
+        override fun play(items: List<com.jdct.reproductor.Cast.Item>, index: Int, posMs: Long, from: String) { castPlay(items, index, posMs, from) }
+        override fun command(c: String) {
+            val p = controller ?: return
+            when (c) {
+                "toggle" -> toggle { emptyList() }
+                "pause" -> p.pause()
+                "play" -> { p.prepare(); p.play() }
+                "next" -> next()
+                "prev" -> prev()
+            }
+        }
+        override fun state(): com.jdct.reproductor.Cast.State? {
+            val p = controller ?: return null
+            val s = curId?.let { Library.byId(it) } ?: return com.jdct.reproductor.Cast.State("", "", false, 0, 0)
+            return com.jdct.reproductor.Cast.State(s.title, s.artist, p.isPlaying, p.currentPosition, p.duration.coerceAtLeast(0))
+        }
+    } }
+
+    private fun castPlay(items: List<com.jdct.reproductor.Cast.Item>, index: Int, posMs: Long, from: String) {
+        val cur = items.getOrNull(index) ?: return
+        viewModelScope.launch {
+            // las del teléfono no están aquí: se buscan en YouTube por nombre y artista
+            suspend fun resolve(it: com.jdct.reproductor.Cast.Item): com.jdct.reproductor.data.YtItem? =
+                if (it.url.isNotBlank()) com.jdct.reproductor.data.YtItem(it.url, it.title, it.artist, it.durSec, it.thumb)
+                else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { com.jdct.reproductor.data.YtDownloader.search("${it.artist} ${it.title}", "songs").items.firstOrNull { x -> x.kind == "song" } }.getOrNull()
+                }?.let { x -> com.jdct.reproductor.data.YtItem(x.url, it.title, it.artist, if (x.durationSec > 0) x.durationSec else it.durSec, x.thumb) }
+            toast("Llegó del celular: ${cur.title}")
+            val first = resolve(cur) ?: run { toast("No encontré «${cur.title}» en YouTube"); return@launch }
+            val firstId = com.jdct.reproductor.data.Online.register(first)
+            val c = controller ?: return@launch
+            pages.clear(); sheet = null
+            playIds(listOf(firstId), firstId)
+            if (posMs > 2000) c.seekTo(posMs)
+            playerOpen = true
+            // las que siguen van justo detrás, en el mismo orden que en el celular, apenas se encuentra cada una
+            // (si se agregaran al final, la radio llenaba antes la cola con otras y quedaban atrás)
+            var put = 0
+            for (x in items.drop(index + 1)) {
+                val y = resolve(x) ?: continue
+                val id = com.jdct.reproductor.data.Online.register(y)
+                val cc = controller ?: break
+                val base = (0 until cc.mediaItemCount).firstOrNull { cc.getMediaItemAt(it).mediaId.toLongOrNull() == firstId } ?: break   // ya pusiste otra cosa
+                cc.addMediaItem((base + 1 + put).coerceAtMost(cc.mediaItemCount), Items.stub(id))
+                put++
+            }
+        }
     }
 
     // ---------- acciones del reproductor ----------

@@ -1,5 +1,6 @@
 package com.jdct.reproductor.ui
 
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
@@ -257,6 +258,11 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                     Icon(Icons.Rounded.KeyboardArrowDown, "Bajar el reproductor", tint = P.fg, modifier = Modifier.size(30.dp))
                 }
                 Box(Modifier.weight(1f))
+                // reproducir en el televisor (el TV box en el mismo Wi-Fi); en el televisor no hace falta
+                if (!com.jdct.reproductor.Tv.isOn) IconButton(onClick = { vm.sheet = Sheet.Cast }) {
+                    Icon(androidx.compose.material.icons.Icons.Rounded.Cast, if (vm.castTarget != null) "Sonando en ${vm.castTarget?.name}" else "Reproducir en el televisor",
+                        tint = if (vm.castTarget != null) P.rose else P.fg)
+                }
                 IconButton(onClick = { vm.openPfx() }, modifier = Modifier.tourTarget(vm, "pfxbtn")) { Icon(Icons.Rounded.Palette, "Personalizar reproductor", tint = P.fg) }
                 IconButton(onClick = { vm.sheet = Sheet.SongMenu(s.id, true) }) { Icon(Icons.Rounded.MoreVert, "Más opciones", tint = P.fg) }
             }

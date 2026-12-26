@@ -169,6 +169,7 @@ fun SheetHost(vm: MainVM, d: Data, sheet: Sheet) {
                 Sheet.DesignSave -> DesignSaveSheet(vm, d)
                 Sheet.DesignAll -> DesignAllSheet(vm, d)
                 Sheet.Learn -> LearnSheet(vm)
+                Sheet.Cast -> CastSheet(vm)
                 Sheet.FocusMode -> FocusModeSheet(vm, d)
                 Sheet.AutoDesign -> AutoDesignSheet(vm, d)
                 Sheet.AiModel -> AiModelSheet(vm)

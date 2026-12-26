@@ -23,6 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -413,4 +418,65 @@ fun offlineReady(ctx: android.content.Context): Pair<Int, Int> {
     val ids = (Store.favorites.value.filter(on) + Store.olib.value + Store.playlists.value.flatMap { it.songs }.filter(on)).distinct()
     val ok = ids.count { id -> Library.byId(id)?.uri?.let { com.jdct.reproductor.playback.OnlineSource.isComplete(ctx, it) } == true }
     return ok to ids.size
+}
+
+/** Reproducir en el televisor: buscar el TV box en el Wi-Fi, mandarle la que suena y manejarlo desde aquí */
+@Composable
+fun CastSheet(vm: MainVM) {
+    val t = vm.castTarget
+    if (t == null) {
+        androidx.compose.runtime.DisposableEffect(Unit) { vm.castSearch(true); onDispose { vm.castSearch(false) } }
+        SheetTitle("Reproducir en el televisor")
+        Hint("Abre Música en el televisor. El celular y el televisor tienen que estar en el mismo Wi-Fi.")
+        Column(Modifier.padding(top = 14.dp)) {
+            if (vm.castDevices.isEmpty()) Row(Modifier.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(color = P.rose, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                Text("Buscando televisores…", color = P.fg, fontSize = 15.sp, modifier = Modifier.padding(start = 12.dp))
+            }
+            vm.castDevices.forEach { d ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(P.surface2).clickable(enabled = !vm.castBusy) { vm.castTo(d) }
+                    .padding(14.dp).padding(bottom = 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(androidx.compose.material.icons.Icons.Rounded.Tv, null, tint = P.fg, modifier = Modifier.size(26.dp))
+                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                        Text(d.name, color = P.fg, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (vm.castBusy) "Mandando…" else "Toca para que suene ahí la que estás escuchando", color = P.muted, fontSize = 12.5.sp)
+                    }
+                    if (vm.castBusy) CircularProgressIndicator(color = P.rose, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                }
+                Box(Modifier.size(8.dp))
+            }
+        }
+        Hint("Las canciones del teléfono se buscan en YouTube por nombre y artista, porque el televisor no las tiene.", Modifier.padding(top = 10.dp))
+        return
+    }
+    // ya suena en el televisor: control remoto
+    LaunchedEffect(t) { while (true) { vm.castPoll(); kotlinx.coroutines.delay(2000) } }
+    val st = vm.castState
+    SheetTitle("Sonando en ${t.name}")
+    Text(st?.title?.ifBlank { null } ?: "Cargando…", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Text(st?.artist.orEmpty(), color = P.muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (st != null && st.durMs > 0) {
+        LinearProgressIndicator(progress = { (st.posMs.toFloat() / st.durMs).coerceIn(0f, 1f) }, color = P.rose, trackColor = P.line,
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+        Text("${fmtTime(st.posMs)} · ${fmtTime(st.durMs)}", color = P.muted, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.material3.IconButton(onClick = { vm.castCommand("prev") }) {
+            Icon(androidx.compose.material.icons.Icons.Rounded.SkipPrevious, "Anterior en el televisor", tint = P.fg, modifier = Modifier.size(34.dp))
+        }
+        Box(Modifier.padding(horizontal = 18.dp).size(64.dp).clip(CircleShape).background(P.fg).clickable { vm.castCommand("toggle") }, contentAlignment = Alignment.Center) {
+            Icon(if (st?.playing == true) androidx.compose.material.icons.Icons.Rounded.Pause else androidx.compose.material.icons.Icons.Rounded.PlayArrow,
+                "Pausar o seguir en el televisor", tint = P.bg, modifier = Modifier.size(34.dp))
+        }
+        androidx.compose.material3.IconButton(onClick = { vm.castCommand("next") }) {
+            Icon(androidx.compose.material.icons.Icons.Rounded.SkipNext, "Siguiente en el televisor", tint = P.fg, modifier = Modifier.size(34.dp))
+        }
+    }
+    Btn("Escuchar aquí otra vez", "pri", modifier = Modifier.fillMaxWidth()) { vm.castBack(); vm.sheet = null }
+    Box(Modifier.size(8.dp))
+    Btn("Dejarla sonando allá", "sec", modifier = Modifier.fillMaxWidth()) { vm.sheet = null }
+    Box(Modifier.fillMaxWidth().padding(top = 12.dp), contentAlignment = Alignment.Center) {
+        Text("Desconectar", color = P.muted, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.castForget() }.padding(10.dp))
+    }
 }

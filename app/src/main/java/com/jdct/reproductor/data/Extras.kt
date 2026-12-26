@@ -155,6 +155,12 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.15" to listOf(
+            "Nuevo: «Reproducir en el televisor». En el reproductor del celular, toca el ícono de transmitir (arriba)",
+            "La canción sigue en el televisor en el mismo segundo, con las que venían después",
+            "Desde el celular puedes pausar y cambiar de canción en el televisor, o volver a escuchar en el celular",
+            "Solo hace falta que los dos estén en el mismo Wi-Fi y Música abierta en el televisor",
+        ),
         "10.14" to listOf(
             "«Ver el video» ya no se queda cargando: si YouTube niega el video, se pide de nuevo y sigue donde iba",
             "Si vuelve a fallar, baja un poco la calidad sola para que se pueda ver",
