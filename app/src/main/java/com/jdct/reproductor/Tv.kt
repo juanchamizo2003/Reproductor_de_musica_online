@@ -14,8 +14,8 @@ import java.io.File
  */
 /** El foco del control remoto no sale de aquí (con «Atrás» se cierra, como siempre) */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-fun androidx.compose.ui.Modifier.tvKeepFocus(): androidx.compose.ui.Modifier =
-    focusProperties { exit = { androidx.compose.ui.focus.FocusRequester.Cancel } }.focusGroup()
+fun androidx.compose.ui.Modifier.tvKeepFocus(active: () -> Boolean = { true }): androidx.compose.ui.Modifier =
+    focusProperties { exit = { if (active()) androidx.compose.ui.focus.FocusRequester.Cancel else androidx.compose.ui.focus.FocusRequester.Default } }.focusGroup()
 
 object Tv {
     @Volatile private var cached: Boolean? = null

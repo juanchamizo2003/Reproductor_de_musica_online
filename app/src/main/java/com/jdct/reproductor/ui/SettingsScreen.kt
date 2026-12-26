@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 package com.jdct.reproductor.ui
 
+import androidx.compose.ui.focus.focusRequester
+
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.History
@@ -571,6 +573,10 @@ internal fun QueuePage(vm: MainVM, d: Data) {
     val items = vm.queue.withIndex().filter { d.byId[it.value] != null }
     val nowReq = remember { BringIntoViewRequester() }
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { nowReq.bringIntoView() } }
+    // televisor: el control remoto empieza en la canción que suena (no en la primera de la cola)
+    val tvQCtx = androidx.compose.ui.platform.LocalContext.current
+    val nowFr = remember { if (com.jdct.reproductor.Tv.on(tvQCtx)) androidx.compose.ui.focus.FocusRequester() else null }
+    if (nowFr != null) LaunchedEffect(Unit) { kotlinx.coroutines.delay(550); runCatching { nowFr.requestFocus() } }
     val haptic = LocalHapticFeedback.current
     val list by rememberUpdatedState(items)
     var dragK by remember { mutableIntStateOf(-1) }
@@ -637,7 +643,8 @@ internal fun QueuePage(vm: MainVM, d: Data) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // tocar la que suena la pausa o la sigue (como en el resto de la app); otra, salta a esa
-                Row(Modifier.weight(1f).alpha(if (past && !dragging) 0.55f else 1f).clickable { if (now) vm.toggle { emptyList() } else vm.queueJump(qi) },
+                Row(Modifier.weight(1f).alpha(if (past && !dragging) 0.55f else 1f)
+                    .then(if (now && nowFr != null) Modifier.focusRequester(nowFr) else Modifier).clickable { if (now) vm.toggle { emptyList() } else vm.queueJump(qi) },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
                         Cover(s, Modifier.fillMaxSize(), radius = 9.dp, textSize = 13.sp)

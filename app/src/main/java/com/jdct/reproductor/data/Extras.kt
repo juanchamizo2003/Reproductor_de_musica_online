@@ -152,6 +152,10 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.10" to listOf(
+            "En el televisor, la cola de reproducción ya se maneja con el control remoto",
+            "Al abrir la cola, el control empieza en la canción que suena; al volver, regresa al botón de reproducir",
+        ),
         "10.9" to listOf(
             "En el televisor y con el celular acostado, el reproductor muestra la portada grande a la izquierda",
             "El tutorial del inicio ya no se queda trabado si todavía no tienes canciones",

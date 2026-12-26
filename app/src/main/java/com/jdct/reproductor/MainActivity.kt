@@ -502,7 +502,8 @@ private fun MainContent(vm: MainVM) {
             BottomNav(vm)
         }
         AnimatedVisibility(vm.playerOpen, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-            Box(if (tvMode) Modifier.tvKeepFocus() else Modifier) { PlayerScreen(vm, data) }
+            // con una página encima (Cola, Ecualizador…) el foco tiene que poder irse a ella
+            Box(if (tvMode) Modifier.tvKeepFocus { vm.pages.isEmpty() } else Modifier) { PlayerScreen(vm, data) }
         }
         // páginas (Filtros, Cola, Personalizar...): entran desde la derecha y al volver salen hacia la derecha
         val prevDepth = remember { mutableIntStateOf(0) }

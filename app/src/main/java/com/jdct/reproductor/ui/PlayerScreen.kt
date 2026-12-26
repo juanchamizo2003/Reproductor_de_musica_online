@@ -158,7 +158,9 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
     // televisor: al abrir el reproductor, el control remoto queda sobre el botón de reproducir
     val tvCtx = androidx.compose.ui.platform.LocalContext.current
     val tvPlayFr = remember { if (edit == null && com.jdct.reproductor.Tv.on(tvCtx)) androidx.compose.ui.focus.FocusRequester() else null }
-    if (tvPlayFr != null) LaunchedEffect(Unit) { kotlinx.coroutines.delay(400); runCatching { tvPlayFr.requestFocus() } }
+    // (también al volver de una página como la Cola: si no, el foco se perdía detrás del reproductor)
+    val noPages = vm.pages.isEmpty()
+    if (tvPlayFr != null) LaunchedEffect(noPages) { if (noPages) { kotlinx.coroutines.delay(400); runCatching { tvPlayFr.requestFocus() } } }
     // (la pantalla encendida con el candado se maneja en MainActivity)
     val style = d.st.playerStyle
     val futur = style == "futur"
