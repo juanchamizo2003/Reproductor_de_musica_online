@@ -155,6 +155,12 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.14" to listOf(
+            "«Ver el video» ya no se queda cargando: si YouTube niega el video, se pide de nuevo y sigue donde iba",
+            "Si vuelve a fallar, baja un poco la calidad sola para que se pueda ver",
+            "Si no se puede, el aviso dice la causa real (antes decía que se había cortado el internet)",
+            "En el televisor, la flecha arriba llega a «Volver», a la calidad y a «Descargar», y se ve cuál está elegido",
+        ),
         "10.13" to listOf(
             "Televisor: el control remoto ahora llega a todo",
             "En la barra de lo que suena se puede ir a anterior, reproducir y siguiente con las flechas",

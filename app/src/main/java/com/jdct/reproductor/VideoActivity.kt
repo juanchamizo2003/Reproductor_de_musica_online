@@ -77,6 +77,33 @@ class VideoActivity : ComponentActivity() {
     private lateinit var titleView: TextView
     /** reintentos seguidos tras un corte de lectura */
     private var retries = 0
+    /** veces que se pidieron direcciones nuevas porque YouTube negó las anteriores */
+    private var renews = 0
+
+    /** YouTube negó la dirección: se piden nuevas y sigue en [at] (con [lower], una calidad menor que la actual) */
+    private fun renew(at: Long, lower: Boolean) {
+        val u = ytUrl ?: return
+        val i = idx
+        loading.visibility = View.VISIBLE
+        job?.cancel()
+        job = lifecycleScope.launch {
+            val got = withContext(Dispatchers.IO) { runCatching { YtDownloader.videoOptions(u) to YtDownloader.lastInfo }.getOrNull() }
+            if (i != idx) return@launch
+            val list = got?.first?.filter { !it.audioOnly }.orEmpty()
+            val inf = got?.second
+            if (list.isEmpty() || inf == null) {
+                loading.visibility = View.GONE
+                Toast.makeText(this@VideoActivity, "YouTube no dejó ver este video ahora. Prueba otra vez en un momento.", Toast.LENGTH_LONG).show()
+                if (queue.size <= 1) finish() else if (idx < queue.size - 1) load(idx + 1)
+                return@launch
+            }
+            opts = list; info = inf
+            val h = cur?.let { height(it) } ?: 1080
+            val pick = if (lower) list.firstOrNull { height(it) in 1 until h } ?: list.last() else list.firstOrNull { height(it) <= h } ?: list.last()
+            if (lower && height(pick) < h) prefMax = height(pick)
+            play(pick, at)
+        }
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -108,6 +135,10 @@ class VideoActivity : ComponentActivity() {
             override fun onPlayerError(error: PlaybackException) {
                 val decoder = error.errorCode in 4000..4999
                 val net = error.errorCode in 2000..2999
+                // YouTube negó la dirección (403/410): reintentar con la misma no sirve nunca
+                val denied = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                    .any { it.responseCode == 403 || it.responseCode == 410 }
                 if (yt != null && !decoder) {
                     val pos = p.currentPosition; val dur = p.duration
                     // a punto de terminar: no vale la pena reintentar, sigue el próximo
@@ -115,11 +146,15 @@ class VideoActivity : ComponentActivity() {
                         if (idx < queue.size - 1) { load(idx + 1); return }
                         p.seekTo(dur); p.pause(); loading.visibility = View.GONE; return
                     }
+                    // se piden direcciones nuevas y sigue desde donde iba (como al descargar); a la segunda, una calidad menor
+                    if (denied) { if (renews++ < 3) { renew(pos, lower = renews >= 2); return } }
                     // se cortó la lectura: se retoma sola desde donde iba (hasta 4 veces seguidas)
-                    if (retries++ < 4) { loading.visibility = View.VISIBLE; p.prepare(); p.play(); return }
+                    else if (retries++ < 4) { loading.visibility = View.VISIBLE; p.prepare(); p.play(); return }
                 }
+                loading.visibility = View.GONE
                 Toast.makeText(this@VideoActivity, when {
                     decoder -> "Este teléfono no puede reproducir este video (la calidad es muy alta para él)." + if (yt != null) " Elige otra calidad." else " Bórralo y bájalo en una calidad menor."
+                    denied -> "YouTube no dejó ver este video ahora. Prueba otra vez en un momento."
                     net -> "Se cortó la conexión. Revisa tu internet."
                     yt != null -> "No se pudo reproducir el video."
                     else -> "No se pudo reproducir: el archivo parece dañado. Bórralo y bájalo de nuevo."
@@ -127,7 +162,7 @@ class VideoActivity : ComponentActivity() {
                 if (yt == null || (!decoder && queue.size <= 1)) finish()
             }
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) { loading.visibility = View.GONE; retries = 0 }
+                if (state == Player.STATE_READY) { loading.visibility = View.GONE; retries = 0; renews = 0 }
                 // terminó: sigue el próximo de la lista
                 if (state == Player.STATE_ENDED && idx < queue.size - 1) load(idx + 1)
             }
@@ -173,7 +208,8 @@ class VideoActivity : ComponentActivity() {
             setPadding(dp(8), dp(28), dp(12), dp(10))
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xB0000000.toInt(), 0x00000000))
         }
-        bar.addView(chip("←  Volver", true, strong = true) { finish() })
+        val backChip = chip("←  Volver", true, strong = true) { finish() }.apply { id = View.generateViewId() }
+        bar.addView(backChip)
         titleView = TextView(this)
         bar.addView(titleView.apply {
             text = intent.getStringExtra("title") ?: local?.lastPathSegment.orEmpty()
@@ -206,6 +242,18 @@ class VideoActivity : ComponentActivity() {
         // la barra de arriba aparece y se esconde junto con los controles
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> bar.visibility = v })
         setContentView(root)
+        // televisor: desde los controles del centro, la flecha arriba llega a la barra de arriba (Volver, calidad, Descargar)
+        // y la flecha abajo vuelve a los controles (antes no se llegaba a esos botones con el control remoto)
+        if (Tv.on(this)) {
+            val up = backChip.id
+            // todos los botones de los controles (centro, barra de tiempo, engranaje…): arriba = «Volver»
+            fun link(v: View) {
+                if (v !== view && v.isFocusable) v.nextFocusUpId = up
+                if (v is ViewGroup) for (k in 0 until v.childCount) link(v.getChildAt(k))
+            }
+            view.post { link(view) }
+            for (k in 0 until bar.childCount) bar.getChildAt(k).nextFocusDownId = androidx.media3.ui.R.id.exo_play_pause
+        }
         WindowInsetsControllerCompat(window, root).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -221,7 +269,7 @@ class VideoActivity : ComponentActivity() {
         val p = player ?: return
         val item = queue.getOrNull(i) ?: return
         idx = i
-        retries = 0
+        retries = 0; renews = 0
         job?.cancel()
         p.stop(); p.clearMediaItems()
         opts = emptyList(); info = null; cur = null; ytUrl = item.url
@@ -323,7 +371,15 @@ class VideoActivity : ComponentActivity() {
                 setColor(if (strong) 0x40FFFFFF else 0x66000000)
                 setStroke(dp(1), if (strong) 0xCCFFFFFF.toInt() else 0x99FFFFFF.toInt())
             }
-            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x55FFFFFF), shape, null)
+            // con el foco del control remoto: fondo claro y borde grueso (antes no se veía cuál estaba elegido)
+            val focus = GradientDrawable().apply {
+                cornerRadius = dp(21).toFloat(); setColor(0x88FFFFFF.toInt()); setStroke(dp(3), Color.WHITE)
+            }
+            val states = android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), focus)
+                addState(intArrayOf(), shape)
+            }
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x55FFFFFF), states, null)
         }
         isClickable = true; isFocusable = true
         setOnClickListener { onClick() }
@@ -357,6 +413,13 @@ class VideoActivity : ComponentActivity() {
         p.setMediaSource(media, at)
         p.prepare()
         p.playWhenReady = true
+    }
+
+    /** Televisor: mientras se usa el control, los controles y la barra de arriba no se esconden */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && ::view.isInitialized && Tv.on(this) &&
+            event.keyCode != android.view.KeyEvent.KEYCODE_BACK && (bar.hasFocus() || view.isControllerFullyVisible)) view.showController()
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStop() { super.onStop(); player?.pause() }
