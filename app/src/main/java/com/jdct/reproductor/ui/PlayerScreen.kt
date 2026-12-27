@@ -837,7 +837,7 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
                                 .then(if (k == 0) Modifier.focusRequester(first) else Modifier)
                                 .onFocusChanged { f = it.isFocused }
                                 .background(if (f) P.fg.copy(alpha = 0.16f) else Color.Transparent)
-                                .clickable { vm.lyrMenu = false; on() }
+                                .clickable { vm.lyrMenu = false; vm.lyrFocused = true; on() }
                                 .padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(icon, null, tint = P.fg, modifier = Modifier.size(22.dp))
                                 Text(t, color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.padding(start = 14.dp))

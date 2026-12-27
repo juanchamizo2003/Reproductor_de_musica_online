@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -182,6 +183,12 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
     val tv = com.jdct.reproductor.Tv.isOn
     var cursor by remember(l) { mutableStateOf<Int?>(null) }
     var focused by remember { mutableStateOf(false) }
+    // si la letra tenía el foco y se volvió a armar (al cambiar a pantalla completa), lo recupera
+    val lyrFr = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(vm.lyrMenu, vm.lyrFull) {
+        if (tv && (vm.lyrFocused || vm.lyrRefocus) && !vm.lyrMenu) for (w in listOf(60L, 200L, 400L, 700L)) { delay(w); if (focused) break; runCatching { lyrFr.requestFocus() } }
+        if (focused) vm.lyrRefocus = false
+    }
     LaunchedEffect(vm.lyrFull) { if (!vm.lyrFull) cursor = null }
     // sin tocar el control unos segundos, vuelve a seguir la canción
     LaunchedEffect(cursor) { if (cursor != null) { delay(15000); cursor = null } }
@@ -189,16 +196,21 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
     // al soltar, a los 6 segundos vuelve sola a la línea que suena
     LaunchedEffect(follow, dragged) { if (!follow && !dragged) { delay(6000); follow = true } }
     val keys = if (!tv) Modifier else Modifier
-        .onFocusChanged { focused = it.isFocused }
+        .focusRequester(lyrFr)
+        .onFocusChanged { focused = it.isFocused; vm.lyrFocused = it.isFocused || vm.lyrMenu }
         .onPreviewKeyEvent { e ->
-            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            // OK se atiende al soltarlo: al entrar o salir de la pantalla completa la letra se vuelve a armar,
+            // y el «soltar» caía en otro botón (cerraba el reproductor y te dejaba en la biblioteca)
+            val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
+            if (ok && e.type == KeyEventType.KeyDown) return@onPreviewKeyEvent true
+            if (e.type != (if (ok) KeyEventType.KeyUp else KeyEventType.KeyDown)) return@onPreviewKeyEvent false
             when (e.key) {
                 Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                     val c = cursor
                     when {
-                        !vm.lyrFull -> vm.lyrFull = true
+                        !vm.lyrFull -> { vm.lyrRefocus = true; vm.lyrFull = true }
                         c != null -> { vm.seek(lines[c].ms); cursor = null; follow = true }
-                        else -> vm.lyrFull = false
+                        else -> { vm.lyrRefocus = true; vm.lyrFull = false }
                     }
                     true
                 }
@@ -346,13 +358,24 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
     // televisor: OK abre la pantalla completa; ahí ▲▼ mueven la letra
     val tv = com.jdct.reproductor.Tv.isOn
     var focused by remember { mutableStateOf(false) }
+    // si la letra tenía el foco y se volvió a armar (al cambiar a pantalla completa), lo recupera
+    val lyrFr = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(vm.lyrMenu, vm.lyrFull) {
+        if (tv && (vm.lyrFocused || vm.lyrRefocus) && !vm.lyrMenu) for (w in listOf(60L, 200L, 400L, 700L)) { delay(w); if (focused) break; runCatching { lyrFr.requestFocus() } }
+        if (focused) vm.lyrRefocus = false
+    }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val keys = if (!tv) Modifier else Modifier
-        .onFocusChanged { focused = it.isFocused }
+        .focusRequester(lyrFr)
+        .onFocusChanged { focused = it.isFocused; vm.lyrFocused = it.isFocused || vm.lyrMenu }
         .onPreviewKeyEvent { e ->
-            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            // OK se atiende al soltarlo: al entrar o salir de la pantalla completa la letra se vuelve a armar,
+            // y el «soltar» caía en otro botón (cerraba el reproductor y te dejaba en la biblioteca)
+            val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
+            if (ok && e.type == KeyEventType.KeyDown) return@onPreviewKeyEvent true
+            if (e.type != (if (ok) KeyEventType.KeyUp else KeyEventType.KeyDown)) return@onPreviewKeyEvent false
             when (e.key) {
-                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { vm.lyrFull = !vm.lyrFull; true }
+                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { vm.lyrRefocus = true; vm.lyrFull = !vm.lyrFull; true }
                 Key.DirectionUp, Key.DirectionDown -> if (vm.lyrFull) {
                     follow = false
                     val step = if (e.key == Key.DirectionUp) -260 else 260

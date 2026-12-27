@@ -590,6 +590,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     var lyrFull by mutableStateOf(false)
     /** el menú ⋮ de la letra (en el televisor se abre con ▼, porque el control no llega al botón) */
     var lyrMenu by mutableStateOf(false)
+    /** la letra tiene el foco del control (para devolvérselo cuando se vuelve a armar, p. ej. al ir a pantalla completa) */
+    var lyrFocused = false
+    /** devolverle el foco a la letra la próxima vez que se arme (al entrar o salir de pantalla completa) */
+    var lyrRefocus = false
     var bgVersion by mutableIntStateOf(0)
 
     // ---------- letra: una sola pantalla (✎ Texto + ⏱ Sincronizar) ----------
@@ -1766,7 +1770,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             playerOpen && qPanel > 0 -> qPanel = 0
             lyrMenu -> lyrMenu = false
             // letra en pantalla completa: «atrás» primero vuelve al reproductor normal
-            playerOpen && lyrFull -> lyrFull = false
+            playerOpen && lyrFull -> { lyrRefocus = true; lyrFull = false }
             playerOpen -> closePlayer()
             selMode -> endSel()
             // «atrás» con el buscador de la biblioteca abierto lo cierra (en el televisor no había otra forma de salir)
