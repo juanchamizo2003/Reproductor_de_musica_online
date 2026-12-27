@@ -46,6 +46,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import com.jdct.reproductor.tvTextInput
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -401,7 +402,8 @@ private fun SearchField(value: String, modifier: Modifier, closeMod: Modifier, o
         Box(Modifier.weight(1f).padding(start = 8.dp)) {
             if (value.isEmpty()) Text("Buscar en tu música del teléfono", color = P.muted, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicTextField(value, onChange, singleLine = true, textStyle = TextStyle(color = P.fg, fontSize = 15.sp), cursorBrush = SolidColor(P.rose),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus))
+                // televisor: las flechas salen del buscador (antes el teclado las atrapaba) y OK abre el teclado
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).tvTextInput())
         }
         // buscar hablando
         if (value.isEmpty() && voice != null) IconButton(onClick = voice) { Icon(Icons.Rounded.Mic, "Buscar por voz", tint = P.muted) }

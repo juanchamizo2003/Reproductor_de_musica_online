@@ -1743,6 +1743,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             playerOpen && lyrFull -> lyrFull = false
             playerOpen -> closePlayer()
             selMode -> endSel()
+            // «atrás» con el buscador de la biblioteca abierto lo cierra (en el televisor no había otra forma de salir)
+            searching || query.isNotEmpty() -> { searching = false; query = "" }
             selLists.isNotEmpty() -> selLists.clear()
             group != null -> group = null
             screen == "download" && dlStack.isNotEmpty() -> dlStack.removeAt(dlStack.lastIndex)

@@ -271,7 +271,8 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
             // pantalla ancha (televisor, celular acostado): portada a la izquierda y lo demás a la derecha;
             // si no, la portada quedaba diminuta arriba porque casi no le sobraba alto
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val wide = edit == null && maxWidth > maxHeight * 1.25f
+            // (en el televisor también al personalizar: si no, el editor mostraba el reproductor del celular)
+            val wide = (edit == null || com.jdct.reproductor.Tv.isOn) && maxWidth > maxHeight * 1.25f
             val coverPart: @Composable (Modifier) -> Unit = { cm ->
                 Box(cm, contentAlignment = Alignment.Center) {
                     Box(

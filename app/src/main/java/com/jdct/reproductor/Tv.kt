@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.composed
@@ -81,6 +82,30 @@ fun androidx.compose.ui.Modifier.tvTextInput(): androidx.compose.ui.Modifier = i
             else -> false
         }
     }.then(if (focusedSt.value) androidx.compose.ui.Modifier.background(mark, androidx.compose.foundation.shape.RoundedCornerShape(8.dp)) else androidx.compose.ui.Modifier)
+}
+
+/** Nada de aquí dentro recibe el foco del control (p. ej. la vista previa del reproductor al personalizar) */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+fun androidx.compose.ui.Modifier.noFocusInside(): androidx.compose.ui.Modifier =
+    focusProperties { canFocus = false; enter = { androidx.compose.ui.focus.FocusRequester.Cancel } }.focusGroup()
+
+/**
+ * Barra de tiempo en el televisor: se puede llegar a ella con las flechas (antes el control la saltaba)
+ * y ◀ ▶ retroceden o adelantan. Mientras tiene el foco se marca. En el celular no hace nada.
+ */
+fun androidx.compose.ui.Modifier.tvSeek(onStep: (Int) -> Unit): androidx.compose.ui.Modifier = if (!Tv.isOn) this else composed {
+    val focusedSt = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    this.onFocusChanged { focusedSt.value = it.isFocused }
+        .onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (e.key) {
+                Key.DirectionLeft -> { onStep(-1); true }
+                Key.DirectionRight -> { onStep(1); true }
+                else -> false
+            }
+        }
+        .focusable()
+        .then(if (focusedSt.value) androidx.compose.ui.Modifier.background(androidx.compose.ui.graphics.Color(0x40808080), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) else androidx.compose.ui.Modifier)
 }
 
 object Tv {

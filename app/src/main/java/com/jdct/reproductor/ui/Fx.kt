@@ -1,6 +1,8 @@
 package com.jdct.reproductor.ui
 
 import kotlinx.coroutines.launch
+import androidx.compose.ui.focus.focusRequester
+import com.jdct.reproductor.noFocusInside
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Edit
@@ -1051,7 +1053,10 @@ fun PfxEditor(vm: MainVM, d: Data) {
     // si la parte está en la mitad de abajo, el panel sale arriba para no taparla
     val panelTop = partRect != null && hostH > 0f && partRect.center.y - host.y > hostH * 0.5f
     Box(Modifier.fillMaxSize().background(P.bg).onGloballyPositioned { host = it.positionInRoot(); hostH = it.size.height.toFloat() }) {
-        PlayerScreen(vm, d, edit = if (vm.pedOpen) vm.pedCat else "texto")
+        // la vista previa no recibe el foco del control (en el televisor pasaba por sus botones y OK pausaba la música)
+        Box(Modifier.fillMaxSize().noFocusInside()) {
+            PlayerScreen(vm, d, edit = if (vm.pedOpen) vm.pedCat else "texto")
+        }
         // capa que recibe los toques: tocas una parte del reproductor y se abren sus opciones
         Box(Modifier.fillMaxSize().pointerInput(style) {
             detectTapGestures { pos ->
@@ -1134,10 +1139,39 @@ fun PfxEditor(vm: MainVM, d: Data) {
                 modifier = Modifier.padding(start = 4.dp).tourTarget(vm, "pfxsave").clip(RoundedCornerShape(14.dp)).background(P.fg)
                     .clickable { if (vm.guiding) vm.guideEnd(true) else vm.pfxSave() }.padding(horizontal = 16.dp, vertical = 9.dp))
         }
-        if (vm.pedOpen) {
+        val tv = com.jdct.reproductor.Tv.isOn
+        if (vm.pedOpen && tv) {
+            // televisor: el panel va a un lado, el contrario a la parte que se cambia (portada a la izquierda, lo demás a la derecha)
+            val rightPart = partKey == "seek" || partKey == "controls" || partKey == "ptitle"
+            Box(Modifier.align(if (rightPart) Alignment.CenterStart else Alignment.CenterEnd).fillMaxWidth(if (rightPart) 0.41f else 0.56f)
+                .padding(start = 12.dp, end = 12.dp, top = 64.dp, bottom = 12.dp)) {
+                PfxPanel(vm, d, where = if (partRect == null) "detrás del panel" else if (rightPart) "a la derecha →" else "a la izquierda ←")
+            }
+        } else if (vm.pedOpen) {
             Box(Modifier.align(if (panelTop) Alignment.TopCenter else Alignment.BottomCenter)
                 .then(if (panelTop) Modifier.statusBarsPadding().padding(top = 68.dp) else Modifier.navigationBarsPadding())
                 .padding(horizontal = 8.dp, vertical = 6.dp)) { PfxPanel(vm, d, where = when { partRect == null -> "detrás del panel"; panelTop -> "abajo ↓"; else -> "arriba ↑" }) }
+        } else if (tv) {
+            // televisor: no se puede tocar la pantalla; abajo una fila con cada parte, que se elige con el control
+            if (!vm.guiding) {
+                val frs = remember(cats) { cats.associate { it.first to androidx.compose.ui.focus.FocusRequester() } }
+                // (se pide varias veces: al abrir el editor la pantalla todavía se está armando y el primer pedido se perdía)
+                LaunchedEffect(Unit) { for (w in listOf(300L, 500L, 800L)) { kotlinx.coroutines.delay(w); runCatching { (frs[vm.pedCat] ?: frs.values.first()).requestFocus() } } }
+                Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Elige qué quieres cambiar", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 6.dp).clip(RoundedCornerShape(50)).background(P.surface.copy(alpha = 0.85f)).padding(horizontal = 12.dp, vertical = 4.dp))
+                    Row(Modifier.clip(RoundedCornerShape(50)).background(P.surface.copy(alpha = 0.92f)).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        cats.forEach { (k, label, icon) ->
+                            Row(Modifier.focusRequester(frs.getValue(k)).clip(RoundedCornerShape(50)).background(P.surface2)
+                                .clickable { vm.pedNudge = 0; vm.pedCat = k; vm.pedSub = 0; vm.pedOpen = true }
+                                .padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(icon, null, tint = P.fg, modifier = Modifier.size(18.dp))
+                                Text(label, color = P.fg, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(start = 6.dp))
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             // aún no eligió nada: un lápiz en cada parte que se puede cambiar, y el fondo con su propio botón
             if (!vm.guiding) {
@@ -1238,8 +1272,11 @@ private fun PfxPanel(vm: MainVM, d: Data, where: String = "") {
                         repeat(2) { jump.animateTo(1.18f, androidx.compose.animation.core.tween(110)); jump.animateTo(1f, androidx.compose.animation.core.tween(150)) }
                     }
                 }
+                // televisor: al abrir el panel, el control queda en «Listo» (si no, se quedaba en la fila de abajo, ya oculta)
+                val listoFr = remember { androidx.compose.ui.focus.FocusRequester() }
+                if (com.jdct.reproductor.Tv.isOn) LaunchedEffect(vm.pedCat) { kotlinx.coroutines.delay(200); runCatching { listoFr.requestFocus() } }
                 Text("Listo", color = P.bg, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp,
-                    modifier = Modifier.tourTarget(vm, "pedcats").graphicsLayer { scaleX = jump.value; scaleY = jump.value }.clip(RoundedCornerShape(50)).background(P.fg)
+                    modifier = Modifier.focusRequester(listoFr).tourTarget(vm, "pedcats").graphicsLayer { scaleX = jump.value; scaleY = jump.value }.clip(RoundedCornerShape(50)).background(P.fg)
                         .clickable { vm.pedOpen = false; vm.pedNudge = 0 }
                         .padding(horizontal = 18.dp, vertical = 9.dp))
             }

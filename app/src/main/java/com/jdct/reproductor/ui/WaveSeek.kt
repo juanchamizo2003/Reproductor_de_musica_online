@@ -1,5 +1,7 @@
 package com.jdct.reproductor.ui
 
+import com.jdct.reproductor.tvSeek
+
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.animation.core.LinearEasing
@@ -177,7 +179,8 @@ fun WaveSeek(vm: MainVM, s: Song, style: String, c1: Color, c2: Color, modifier:
     val line = P.line
     val fg = P.fg
     val online = com.jdct.reproductor.data.Online.isOnline(s.id)
-    Column(modifier.padding(top = 14.dp)) {
+    // televisor: el control llega a la barra y ◀ ▶ mueven 10 segundos
+    Column(modifier.padding(top = 14.dp).tvSeek { d -> vm.seek((vm.posMs + d * 10_000L).coerceIn(0L, vm.durMs.coerceAtLeast(0L))) }) {
         Canvas(
             Modifier.fillMaxWidth().height(56.dp)
                 .pointerInput(dur) { detectTapGestures { o -> vm.seek(((o.x / size.width).coerceIn(0f, 1f) * dur).toLong()) } }

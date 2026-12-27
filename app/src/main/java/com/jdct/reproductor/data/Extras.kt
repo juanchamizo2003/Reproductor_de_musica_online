@@ -155,6 +155,13 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.19" to listOf(
+            "Televisor: ya se puede salir del buscador de la biblioteca con las flechas; OK abre el teclado para escribir",
+            "«Atrás» cierra el buscador de la biblioteca",
+            "Televisor: «Personalizar reproductor» muestra el reproductor como se ve en el televisor",
+            "Televisor: el control ya no salta la barra de tiempo del reproductor; ahí ◀ ▶ mueven 10 segundos",
+            "Televisor: al personalizar, abajo hay una fila (Portada, Barra, Botones, Texto, Colores…) que se elige con el control",
+        ),
         "10.18" to listOf(
             "Televisor: la letra se maneja con el control. Llega a ella con las flechas y OK la pone en pantalla completa",
             "En pantalla completa, ▲ ▼ eligen una línea y OK salta a esa parte de la canción",
