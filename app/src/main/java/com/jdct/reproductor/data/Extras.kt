@@ -155,6 +155,12 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.23" to listOf(
+            "Letra en pantalla completa renovada: en el televisor ocupa toda la pantalla, con la canción arriba y el tiempo abajo",
+            "La letra pasa de una línea a otra más rápido y fluido",
+            "Canciones en línea: debajo del título salen todos los cantantes, y abajo el género y el álbum (antes decía «En línea» dos veces)",
+            "Los nombres ya no pierden el «Remix», «En vivo» o «Acústico»",
+        ),
         "10.22" to listOf(
             "Letra sin tiempos más clara: resalta la estrofa que va sonando y la deja en el centro; las demás quedan tenues",
             "Letra sin tiempos: un botón arriba para sincronizarla con IA",

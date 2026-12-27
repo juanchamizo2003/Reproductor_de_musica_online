@@ -103,7 +103,20 @@ object NameClean {
         featured(title, artist).filter { f -> !a.contains(f, true) && !t.contains(f, true) }.takeIf { it.isNotEmpty() }?.let { fs ->
             a = (if (a.isEmpty()) "" else "$a ft. ") + fs.joinToString(", ")
         }
+        // «Remix», «En vivo», «Acústico» son otra versión de la canción: se muestran (la limpieza los quitaba)
+        versionTag(title)?.let { v -> if (!t.contains(v, true)) t = "$t ($v)" }
         return t to a.ifEmpty { "Artista desconocido" }
+    }
+
+    /** Qué versión es, si no es la original: «Remix», «En vivo», «Acústico» (null si es la normal) */
+    fun versionTag(title: String): String? {
+        val x = plainChars(title)
+        return when {
+            rx("""(?i)\b(remix|rmx)\b""").containsMatchIn(x) -> "Remix"
+            rx("""(?i)\b(en vivo|live)\b""").containsMatchIn(x) && !rx("""(?i)\blive\s+(it|my|your|for|in|on|to|the)\b""").containsMatchIn(x) -> "En vivo"
+            rx("""(?i)\b(ac[uú]stic[oa]|acoustic|unplugged)\b""").containsMatchIn(x) -> "Acústico"
+            else -> null
+        }
     }
 
     /**

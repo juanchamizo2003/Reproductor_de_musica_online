@@ -53,7 +53,7 @@ fun Song.cleanDisplay(): Song {
  * se abría la app. Una entrada sirve mientras el nombre original de la canción y tus artistas sigan iguales.
  */
 private object CleanDisk {
-    private const val RULES = 1 // subir si cambian las reglas de limpieza
+    private const val RULES = 2 // subir si cambian las reglas de limpieza (2: se conserva «Remix», «En vivo», «Acústico»)
     private val lock = Any()
     private var loaded = false
     private var fileKey = 0

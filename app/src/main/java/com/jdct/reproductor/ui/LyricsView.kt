@@ -127,12 +127,28 @@ fun Modifier.fadeEdges(top: Float = 0.12f, bottom: Float = 0.12f): Modifier =
 /** Pantalla completa: arriba la portada pequeña con el título, para saber qué suena. */
 @Composable
 fun LyricsFullHeader(s: Song) {
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Cover(s, Modifier.size(42.dp), radius = 8.dp, px = 120)
-        Column(Modifier.padding(start = 12.dp).weight(1f)) {
-            Text(s.title, color = P.fg, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(s.artist, color = P.muted, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val tv = com.jdct.reproductor.Tv.isOn
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Cover(s, Modifier.size(if (tv) 56.dp else 44.dp), radius = 10.dp, px = 160)
+        Column(Modifier.padding(start = 14.dp).weight(1f)) {
+            Text(s.title, color = P.fg, fontWeight = FontWeight.ExtraBold, fontSize = if (tv) 19.sp else 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(s.artist, color = P.fg.copy(alpha = 0.6f), fontWeight = FontWeight.SemiBold, fontSize = if (tv) 15.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+    }
+}
+
+/** Pantalla completa: barra fina de tiempo abajo (sin botones: se maneja con el control o tocando afuera) */
+@Composable
+fun LyricsFullProgress(vm: MainVM) {
+    val dur = vm.durMs.coerceAtLeast(1L)
+    val pos = vm.posMs.coerceIn(0L, dur)
+    fun t(ms: Long) = "${ms / 60000}:${((ms / 1000) % 60).toString().padStart(2, '0')}"
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(t(pos), color = P.fg.copy(alpha = 0.65f), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Box(Modifier.padding(horizontal = 12.dp).weight(1f).height(4.dp).clip(RoundedCornerShape(50)).background(P.fg.copy(alpha = 0.18f))) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(pos.toFloat() / dur).clip(RoundedCornerShape(50)).background(P.fg.copy(alpha = 0.85f)))
+        }
+        Text(t(vm.durMs.coerceAtLeast(0L)), color = P.fg.copy(alpha = 0.65f), fontWeight = FontWeight.Bold, fontSize = 12.sp)
     }
 }
 
@@ -214,7 +230,7 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
             }
             val d = delta()
             if (d == null) { runCatching { st.scrollToItem(target) }; delta()?.let { runCatching { st.scrollBy(it) } } }
-            else runCatching { kotlinx.coroutines.withContext(ForcedMotion) { st.animateScrollBy(d, tween(650, easing = FastOutSlowInEasing)) } }
+            else runCatching { kotlinx.coroutines.withContext(ForcedMotion) { st.animateScrollBy(d, tween(420, easing = FastOutSlowInEasing)) } }
         }
         LazyColumn(state = st,
             modifier = Modifier.fillMaxSize().fadeEdges(0.16f, 0.2f)
@@ -247,14 +263,15 @@ private fun LyricLine(vm: MainVM, lines: List<LrcLine>, i: Int, line: LrcLine, i
     val vc = VOICE_COLORS[line.voice]
     val lc = readable(vc ?: lineColor, P.bg)
     // la que suena crece un poco; las demás se apagan (las ya cantadas más que las que vienen) y se desenfocan con la distancia
-    val sc by animF(if (isActive) 1f else 0.9f, spring(dampingRatio = 0.75f, stiffness = 260f))
+    val sc by animF(if (isActive) 1f else 0.9f, tween(320, easing = FastOutSlowInEasing))
     val targetA = when {
         isActive || picked -> 1f
         !follow -> 0.7f
         else -> ((if (past) 0.4f else 0.62f) - (dist - 1).coerceAtLeast(0) * 0.07f).coerceAtLeast(0.16f)
     }
-    val al by animF(targetA, tween(450))
-    val bl = animF(if (isActive || !follow) 0f else (dist - 1).coerceIn(0, 4) * 0.8f, tween(450)).value.dp
+    val al by animF(targetA, tween(320))
+    // el desenfoque por línea traba el movimiento en los TV box (poca potencia): ahí no se usa
+    val bl = if (com.jdct.reproductor.Tv.isOn) 0.dp else animF(if (isActive || !follow) 0f else (dist - 1).coerceIn(0, 4) * 0.8f, tween(320)).value.dp
     val side = when {
         duet && line.voice == 2 -> 2
         duet && line.voice == 9 -> 1
@@ -374,7 +391,7 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
             if (!follow) return@LaunchedEffect
             val (y, h) = tops[cur] ?: return@LaunchedEffect
             val target = (padTop + y + h / 2 - hPx / 2).coerceIn(0, sc.maxValue)
-            if (kotlin.math.abs(target - sc.value) > 4) runCatching { kotlinx.coroutines.withContext(ForcedMotion) { sc.animateScrollTo(target, tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing)) } }
+            if (kotlin.math.abs(target - sc.value) > 4) runCatching { kotlinx.coroutines.withContext(ForcedMotion) { sc.animateScrollTo(target, tween(500, easing = androidx.compose.animation.core.FastOutSlowInEasing)) } }
         }
         Column(Modifier.fillMaxSize().fadeEdges(0.14f, 0.2f)
             .then(if (tv) Modifier else Modifier.clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false })
@@ -385,8 +402,8 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
             paras.forEachIndexed { k, p ->
                 val on = k == cur
                 val a by animF(
-                    when { on -> 1f; k < cur -> 0.32f; else -> (0.55f - 0.08f * (k - cur - 1)).coerceAtLeast(0.3f) }, tween(600))
-                val s by animF(if (on) 1f else 0.94f, tween(600))
+                    when { on -> 1f; k < cur -> 0.32f; else -> (0.55f - 0.08f * (k - cur - 1)).coerceAtLeast(0.3f) }, tween(350))
+                val s by animF(if (on) 1f else 0.94f, tween(350))
                 Column(Modifier.fillMaxWidth()
                     .onGloballyPositioned { tops[k] = it.positionInParent().y.toInt() to it.size.height }
                     .graphicsLayer {

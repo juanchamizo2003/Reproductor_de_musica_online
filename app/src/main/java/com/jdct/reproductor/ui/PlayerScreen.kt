@@ -319,11 +319,23 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                 }
             }
             val restPart: @Composable () -> Unit = {
+                // canción en línea: álbum, género y todos los cantantes (se buscan una vez y quedan guardados)
+                val online = s.mime == "online"
+                val infoV by com.jdct.reproductor.data.SongInfo.version.collectAsState()
+                LaunchedEffect(s.id) { if (online) com.jdct.reproductor.data.SongInfo.fetch(s.id, s.title, s.artist) }
+                val onInfo = remember(s.id, infoV) { if (online) com.jdct.reproductor.data.SongInfo.get(s.id) else null }
+                val onArtists = remember(s.id, onInfo) {
+                    val mine = s.artist
+                    val theirs = onInfo?.artists.orEmpty()
+                    if (theirs.isNotBlank() && com.jdct.reproductor.data.NameClean.artistPieces(theirs).size > com.jdct.reproductor.data.NameClean.artistPieces(mine).size) theirs else mine
+                }
                 if (!(showLyr && vm.lyrFull)) Row(Modifier.tourTarget(vm, "ptitle").then(closeDrag), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f)) {
                         val ts = pfxTitleSp(pfx) * (if (s.title.length > 40) 0.86f else 1f)
                         Text(s.title, color = pfxColor(songTitleColor(d.st, s.id), P.fg), fontWeight = FontWeight.ExtraBold, fontFamily = pfxFont(pfx), fontSize = ts.sp, lineHeight = (ts * 1.2f).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(s.artist + if (s.album != s.artist) " · ${s.album}" else "", color = if (songTitleColor(d.st, s.id) == "auto") P.muted else pfxColor(songTitleColor(d.st, s.id), P.muted).copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // en línea: todos los cantantes (el álbum y el género van en la línea de abajo)
+                        val sub = if (online) onArtists else s.artist + if (s.album != s.artist) " · ${s.album}" else ""
+                        Text(sub, color =if (songTitleColor(d.st, s.id) == "auto") P.muted else pfxColor(songTitleColor(d.st, s.id), P.muted).copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     // «No me gusta» al lado de la estrella: enseña a la radio y a «Para ti» (y pasa a la siguiente)
                     if (edit == null) {
@@ -348,7 +360,10 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                 val showExtra = edit == null || edit == "texto"
                 // con la letra abierta no se repite el karaoke debajo del título (solo queda uno: el del cuadro de la letra)
                 if (showExtra && futur && pfx.liveLyr && !showLyr) LiveLyricLine(vm, s, pfxColor(songLyrColor(d.st, s.id), c1), pfx, pfxColor(songKaraColor(d.st, s.id), pfxColor(songLyrColor(d.st, s.id), c1)))
-                if (showExtra && futur && pfx.info && !(showLyr && vm.lyrFull)) Text(fileInfo(s), color = P.muted, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 4.dp))
+                // en línea: género y álbum (antes decía «En línea · Por internet», repetido)
+                val infoTxt = if (online) listOfNotNull(onInfo?.genre?.takeIf { it.isNotBlank() }, onInfo?.album?.takeIf { it.isNotBlank() && !it.equals(s.title, true) }
+                    ?: s.album.takeIf { it.isNotBlank() && it != "En línea" }).joinToString("  ·  ").uppercase() else fileInfo(s)
+                if (showExtra && futur && pfx.info && !(showLyr && vm.lyrFull) && infoTxt.isNotBlank()) Text(infoTxt, color =P.muted, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 4.dp))
                 // barra de tiempo: color propio y tiempos visibles (se elige tocándola en Personalizar)
                 val barC = if (pfx.barColor == "auto") null else pfxColor(pfx.barColor, c1)
                 if (edit == "portada" || edit == "efectos") Unit
@@ -435,7 +450,9 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                 }
                 else Box(Modifier.height(6.dp))
             }
-            if (wide) Row(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+            // pantalla ancha con la letra en pantalla completa: la letra ocupa todo (la canción y el tiempo van dentro)
+            if (wide && showLyr && vm.lyrFull) Box(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 14.dp)) { coverPart(Modifier.fillMaxSize()) }
+            else if (wide) Row(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 // con la letra abierta, la letra ocupa más ancho (y casi todo en pantalla completa)
                 val lw = if (showLyr) (if (vm.lyrFull) 0.66f else 0.54f) else 0.42f
                 coverPart(Modifier.weight(lw).fillMaxHeight().padding(top = 4.dp, bottom = if (refl) 60.dp else 16.dp, end = 32.dp))
@@ -725,7 +742,8 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
     val ver by LyricsRepo.version.collectAsState()
     val lyrics by produceState<com.jdct.reproductor.data.Lyrics?>(null, id, ver) { value = withContext(Dispatchers.IO) { LyricsRepo.load(id) } }
     // en el televisor se lee de lejos: la letra va más grande
-    val sizes = if (com.jdct.reproductor.Tv.isOn) LYR_SIZES.map { it * 1.25f } else LYR_SIZES
+    // (en pantalla completa, un poco más grande todavía)
+    val sizes = (if (com.jdct.reproductor.Tv.isOn) LYR_SIZES.map { it * 1.25f } else LYR_SIZES).map { if (vm.lyrFull) it * 1.15f else it }
     // centrada o a la izquierda (en el televisor, centrada si no se eligió)
     val center = align == "center" || (align == "auto" && com.jdct.reproductor.Tv.isOn)
     // fondo: la portada desenfocada y oscurecida, así se lee aunque la portada o el fondo sean claros
@@ -754,6 +772,8 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
             else -> PlainLyricsView(vm, l, lineColor, center, sizes[vm.lyrSize])
         }
         }
+        // pantalla completa: el tiempo abajo, fino, para no salir de la letra
+        if (vm.lyrFull && l != null) LyricsFullProgress(vm)
         }
         // la IA trabajando: progreso y botón para detener
         vm.aiBusy?.let { msg ->
