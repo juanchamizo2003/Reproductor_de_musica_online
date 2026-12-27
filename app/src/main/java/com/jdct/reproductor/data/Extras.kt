@@ -155,6 +155,14 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.17" to listOf(
+            "Nuevo diseño de la letra: la línea que suena va en el centro, más grande, y las demás se desvanecen",
+            "Fondo con la portada desenfocada y sus colores en movimiento",
+            "En las partes sin voz, tres puntos marcan cuánto falta para que vuelva a cantar",
+            "Puedes deslizar la letra; con «Volver a la línea actual» (o a los segundos) sigue la canción",
+            "Duetos: cada voz a un lado. Letra sin tiempos: estrofas separadas, el coro marcado y se mueve sola",
+            "En el ⋮ de la letra › Colores y alineación puedes ponerla a la izquierda o centrada",
+        ),
         "10.16" to listOf(
             "«Ver el video» abre los videos de toda tu cola: siguiente y anterior pasan al video de la otra canción",
             "Al terminar un video sigue el de la próxima canción",

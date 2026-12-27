@@ -276,7 +276,8 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                 Box(cm, contentAlignment = Alignment.Center) {
                     Box(
                         (if (showLyr) Modifier.fillMaxWidth() else Modifier.fillMaxWidth(minOf(pfx.cov / 100f, if (futur && pfx.animated()) 1f / fxExtent(pfx) else 1f)).widthIn(max = if (pfx.cov >= 100) 2000.dp else (4 * pfx.cov).dp))
-                            .aspectRatio(1f, matchHeightConstraintsFirst = true)
+                            // letra en pantalla completa: usa todo el alto, no solo el cuadrado de la portada
+                            .then(if (showLyr && vm.lyrFull) Modifier.fillMaxSize() else Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true))
                             .tourTarget(vm, "cover")
                             .onGloballyPositioned { coverRect = it.boundsInRoot() }
                             .reflection(refl)
@@ -300,7 +301,7 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                     ) {
                         // portada y letra con un fundido suave
                         androidx.compose.animation.Crossfade(showLyr, animationSpec = androidx.compose.animation.core.tween(260), label = "letra") { sl ->
-                        if (sl) LyricsBox(vm, s.id, if (pfx.karaoke) pfxColor(songKaraColor(d.st, s.id), pfxColor(songLyrColor(d.st, s.id), c1)) else null, pfxColor(songLyrColor(d.st, s.id), P.fg))
+                        if (sl) LyricsBox(vm, s, if (pfx.karaoke) pfxColor(songKaraColor(d.st, s.id), pfxColor(songLyrColor(d.st, s.id), c1)) else null, pfxColor(songLyrColor(d.st, s.id), P.fg), c1, c2, pfx.lyrAlign)
                         else GestureCover(
                             vm, s, shape = shape,
                             spin = if (futur && pfx.shape == "vinyl") fx else null,
@@ -713,13 +714,20 @@ private fun PChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: S
 }
 
 @Composable
-private fun LyricsBox(vm: MainVM, id: Long, kara: Color? = null, lineColor: Color = P.fg) {
+private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color? = null, lineColor: Color = P.fg, c1: Color = P.rose, c2: Color = P.amber, align: String = "auto") {
+    val id = s.id
     val ver by LyricsRepo.version.collectAsState()
     val lyrics by produceState<com.jdct.reproductor.data.Lyrics?>(null, id, ver) { value = withContext(Dispatchers.IO) { LyricsRepo.load(id) } }
-    val sizes = listOf(17.sp, 20.sp, 24.sp)
-    // fondo oscuro detrás de la letra: así se lee aunque la portada o el fondo sean claros
-    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(P.bg.copy(alpha = 0.8f))) {
+    val sizes = LYR_SIZES
+    // centrada o a la izquierda (en el televisor, centrada si no se eligió)
+    val center = align == "center" || (align == "auto" && com.jdct.reproductor.Tv.isOn)
+    // fondo: la portada desenfocada y oscurecida, así se lee aunque la portada o el fondo sean claros
+    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp))) {
+        LyricsBackdrop(s, c1, c2)
         val l = lyrics
+        Column(Modifier.fillMaxSize()) {
+        if (vm.lyrFull && l != null) LyricsFullHeader(s)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
             l == null -> Column(Modifier.fillMaxSize().clickable { vm.lyrMode = false }, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Sin letra", color = P.muted, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, modifier = Modifier.padding(bottom = 18.dp))
@@ -733,40 +741,18 @@ private fun LyricsBox(vm: MainVM, id: Long, kara: Color? = null, lineColor: Colo
                 Box(Modifier.height(12.dp))
                 Btn("Escribir con IA", "out", Icons.Rounded.AutoAwesome, Modifier.widthIn(min = 200.dp)) { vm.aiRun(id, "write") }
             }
-            l.synced -> {
-                val st = rememberLazyListState()
-                val pos = smoothPos(vm, true)
-                val active = l.lines.indexOfLast { it.ms <= pos + 150 }
-                // la línea que suena queda arriba, con la anterior a la vista (sin desplazamientos negativos)
-                LaunchedEffect(active) { if (active >= 0) runCatching { st.animateScrollToItem((active - 1).coerceAtLeast(0)) } }
-                // normal: tocar en cualquier parte vuelve a la portada (no se desplaza ni salta).
-                // pantalla completa: se desliza y tocar una línea salta a esa parte; tocar fuera sale de pantalla completa
-                LazyColumn(state = st, userScrollEnabled = vm.lyrFull,
-                    modifier = Modifier.fillMaxSize().clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false },
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 140.dp)) {
-                    itemsIndexed(l.lines) { i, line ->
-                        val fs = if (line.text.length > 42) sizes[vm.lyrSize] * 0.86f else sizes[vm.lyrSize]
-                        // color de la voz (si está marcada) y siempre legible sobre el fondo
-                        val vc = VOICE_COLORS[line.voice]
-                        val lc = readable(vc ?: lineColor, P.bg)
-                        val t = line.text.ifEmpty { "♪" }
-                        val ann = if (kara != null && i == active) karaText(t, karaProgress(l.lines, i, pos), readable(vc ?: kara, P.bg), lc.copy(alpha = 0.5f))
-                            else androidx.compose.ui.text.AnnotatedString(t)
-                        Text(ann,
-                            style = karaStyle(null, if (i == active) lc else (vc?.let { readable(it, P.bg).copy(alpha = 0.6f) } ?: P.muted.copy(alpha = 0.8f)), FontWeight.ExtraBold, fs, fs * 1.3f, shadow = true),
-                            modifier = Modifier.fillMaxWidth().then(if (vm.lyrFull) Modifier.clickable { vm.seek(line.ms) } else Modifier).padding(vertical = 7.dp))
-                    }
-                }
-            }
-            else -> Column(Modifier.fillMaxSize().clickable { vm.lyrMode = false }.verticalScroll(rememberScrollState()).padding(18.dp)) {
-                Text(l.text, color = P.fg, fontWeight = FontWeight.Bold, fontSize = sizes[vm.lyrSize], lineHeight = sizes[vm.lyrSize] * 1.5f)
-            }
+            // normal: tocar vuelve a la portada. Pantalla completa: tocar una línea salta a esa parte.
+            // en los dos se puede deslizar; al soltar vuelve sola a la línea que suena
+            l.synced -> SyncedLyricsView(vm, l, kara, lineColor, center, sizes[vm.lyrSize])
+            else -> PlainLyricsView(vm, l, lineColor, center, sizes[vm.lyrSize])
+        }
+        }
         }
         // la IA trabajando: progreso y botón para detener
         vm.aiBusy?.let { msg ->
             // pequeño: solo el porcentaje, para que la letra y el karaoke se sigan viendo
             val pct = Regex("""(\d+)%""").find(msg)?.groupValues?.get(1)
-            Row(Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(50)).background(P.surface.copy(alpha = 0.85f))
+            Row(Modifier.align(Alignment.TopEnd).padding(8.dp).clip(RoundedCornerShape(50)).background(P.surface.copy(alpha = 0.85f))
                 .clickable { vm.toast(msg) }.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(color = P.fg, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                 Text("IA ${pct ?: "…"}${if (pct != null) " %" else ""}", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.padding(start = 6.dp))
@@ -797,7 +783,7 @@ private fun LyricsBox(vm: MainVM, id: Long, kara: Color? = null, lineColor: Colo
                     DropdownMenuItem(text = { Text(t, color = P.fg, fontWeight = FontWeight.SemiBold) }, leadingIcon = { Icon(icon, null, tint = P.fg) }, onClick = { menu = false; on() })
                 Item(if (vm.lyrFull) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, if (vm.lyrFull) "Salir de pantalla completa" else "Pantalla completa") { vm.lyrFull = !vm.lyrFull }
                 if (l.synced) Item(Icons.Rounded.Tune, "Ajustar tiempo (va adelantada o atrasada)") { vm.lyrAdjust = true }
-                Item(Icons.Rounded.Palette, "Colores de la letra y del karaoke") { vm.sheet = Sheet.LyrColors }
+                Item(Icons.Rounded.Palette, "Colores y alineación de la letra") { vm.sheet = Sheet.LyrColors }
                 // si la letra no es la correcta (otra versión, sin tiempos…), se puede buscar otra
                 Item(Icons.Rounded.Search, "Buscar otra letra") { vm.sheet = Sheet.LyrSearch(id) }
                 Item(Icons.Rounded.AutoAwesome, "Sincronizar con IA") { vm.aiRun(id, "sync") }

@@ -272,6 +272,8 @@ data class Pfx(
     val lyrColor: String = "auto",
     /** Color con que se pinta lo ya cantado en karaoke ("auto" = color de los efectos/portada) */
     val karaColor: String = "auto",
+    /** Letra: "auto" (izquierda en el celular, centrada en el televisor), "start" o "center" */
+    val lyrAlign: String = "auto",
     // barra de tiempo (todos los estilos)
     /** Color de lo que ya sonó: "auto" o "#RRGGBB" */
     val barColor: String = "auto",

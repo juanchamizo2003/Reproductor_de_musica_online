@@ -257,7 +257,7 @@ object Store {
         put("playShape", p.playShape); put("playColor", p.playColor); put("hideShuf", p.hideShuf); put("hideRep", p.hideRep); put("clock", p.clock)
         put("font", p.font); put("titleSize", p.titleSize); put("lyrSz", p.lyrSz); put("karaoke", p.karaoke); put("blur", p.blur)
         put("gestVol", p.gestVol); put("gestSwipe", p.gestSwipe); put("gestHold", p.gestHold)
-        put("titleColor", p.titleColor); put("lyrColor", p.lyrColor); put("karaColor", p.karaColor); put("volFx", p.volFx)
+        put("titleColor", p.titleColor); put("lyrColor", p.lyrColor); put("karaColor", p.karaColor); put("lyrAlign", p.lyrAlign); put("volFx", p.volFx)
         put("barColor", p.barColor); put("barTimes", p.barTimes); put("barHead", p.barHead); put("playAnim", p.playAnim); put("btnSize", p.btnSize); put("btnBounce", p.btnBounce); put("btnStyle", p.btnStyle); put("barAnim", p.barAnim); put("bgMix", p.bgMix)
     }
 
@@ -288,6 +288,7 @@ object Store {
             lyrSz = o.optString("lyrSz", d.lyrSz).takeIf { it in setOf("s", "m", "l") } ?: d.lyrSz,
             karaoke = o.optBoolean("karaoke", d.karaoke), blur = o.optInt("blur", d.blur).coerceIn(0, 40),
             titleColor = o.optString("titleColor", d.titleColor), volFx = o.optBoolean("volFx", d.volFx), lyrColor = o.optString("lyrColor", d.lyrColor), karaColor = o.optString("karaColor", d.karaColor),
+            lyrAlign = o.optString("lyrAlign", d.lyrAlign).takeIf { it in setOf("auto", "start", "center") } ?: d.lyrAlign,
             gestVol = o.optBoolean("gestVol", d.gestVol), gestSwipe = o.optBoolean("gestSwipe", d.gestSwipe), gestHold = o.optBoolean("gestHold", d.gestHold),
             barColor = o.optString("barColor", d.barColor), barTimes = o.optBoolean("barTimes", d.barTimes),
             barHead = o.optString("barHead", d.barHead).takeIf { it in setOf("line", "dot", "none") } ?: d.barHead,

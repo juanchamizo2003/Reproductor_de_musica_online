@@ -1324,6 +1324,16 @@ private fun LyrColorsSheet(vm: MainVM, d: Data) {
         Text("Karaoke", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
         androidx.compose.material3.Switch(p.karaoke, { v -> updatePfx { it.copy(karaoke = v) } })
     }
+    // alineación de la letra
+    Text("Alineación", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(top = 14.dp))
+    val tvOn = com.jdct.reproductor.Tv.isOn
+    val curAl = if (p.lyrAlign == "auto") (if (tvOn) "center" else "start") else p.lyrAlign
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(12.dp)).background(P.surface2).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        listOf("start" to "A la izquierda", "center" to "Centrada").forEach { (k, l) ->
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (curAl == k) P.fg else Color.Transparent).clickable { updatePfx { it.copy(lyrAlign = k) } }.padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center) { Text(l, color = if (curAl == k) P.bg else P.muted, fontWeight = FontWeight.Bold, fontSize = 13.5.sp) }
+        }
+    }
     Hint("¿Una canción a dúo? En ⋮ › Sincronizar, toca una línea y elige Voz 1, 2, 3 o Todos: cada voz sale con su color.", Modifier.padding(top = 10.dp))
     Btn("Listo", "pri", modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) { vm.sheet = null }
 }
