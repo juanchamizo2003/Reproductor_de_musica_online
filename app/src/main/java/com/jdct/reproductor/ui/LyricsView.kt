@@ -71,6 +71,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -185,7 +187,8 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
                     true
                 }
                 Key.DirectionUp -> if (vm.lyrFull) { cursor = ((cursor ?: active) - 1).coerceAtLeast(0); true } else false
-                Key.DirectionDown -> if (vm.lyrFull) { cursor = ((cursor ?: active.coerceAtLeast(0)) + 1).coerceAtMost(lines.lastIndex); true } else false
+                Key.DirectionDown -> if (vm.lyrFull) { cursor = ((cursor ?: active.coerceAtLeast(0)) + 1).coerceAtMost(lines.lastIndex); true } else { vm.lyrMenu = true; true }
+                Key.Menu -> { vm.lyrMenu = true; true }
                 else -> false
             }
         }
@@ -211,7 +214,7 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
             }
             val d = delta()
             if (d == null) { runCatching { st.scrollToItem(target) }; delta()?.let { runCatching { st.scrollBy(it) } } }
-            else runCatching { st.animateScrollBy(d, tween(650, easing = FastOutSlowInEasing)) }
+            else runCatching { kotlinx.coroutines.withContext(ForcedMotion) { st.animateScrollBy(d, tween(650, easing = FastOutSlowInEasing)) } }
         }
         LazyColumn(state = st,
             modifier = Modifier.fillMaxSize().fadeEdges(0.16f, 0.2f)
@@ -229,7 +232,10 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
         }
         if (!follow && !tv) BackToNow(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) { follow = true }
         // televisor: cómo se usa con el control
-        if (tv && focused) Text(if (vm.lyrFull) "▲ ▼ elige una línea  ·  OK salta ahí" else "OK para pantalla completa",
+        // la ayuda del control sale solo un momento al llegar a la letra (antes se quedaba fija)
+        var hint by remember { mutableStateOf(false) }
+        LaunchedEffect(focused, vm.lyrFull) { hint = focused; if (focused) { delay(2500); hint = false } }
+        if (tv && hint) Text(if (vm.lyrFull) "▲ ▼ elige una línea  ·  OK salta ahí" else "OK pantalla completa  ·  ▼ opciones",
             color = P.fg, fontWeight = FontWeight.Bold, fontSize = 13.sp,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(RoundedCornerShape(50)).background(P.bg.copy(alpha = 0.75f)).padding(horizontal = 14.dp, vertical = 6.dp))
     }
@@ -241,14 +247,14 @@ private fun LyricLine(vm: MainVM, lines: List<LrcLine>, i: Int, line: LrcLine, i
     val vc = VOICE_COLORS[line.voice]
     val lc = readable(vc ?: lineColor, P.bg)
     // la que suena crece un poco; las demás se apagan (las ya cantadas más que las que vienen) y se desenfocan con la distancia
-    val sc by animateFloatAsState(if (isActive) 1f else 0.9f, spring(dampingRatio = 0.75f, stiffness = 260f), label = "tam")
+    val sc by animF(if (isActive) 1f else 0.9f, spring(dampingRatio = 0.75f, stiffness = 260f))
     val targetA = when {
         isActive || picked -> 1f
         !follow -> 0.7f
         else -> ((if (past) 0.4f else 0.62f) - (dist - 1).coerceAtLeast(0) * 0.07f).coerceAtLeast(0.16f)
     }
-    val al by animateFloatAsState(targetA, tween(450), label = "luz")
-    val bl by animateDpAsState(if (isActive || !follow) 0.dp else ((dist - 1).coerceIn(0, 4) * 0.8f).dp, tween(450), label = "foco")
+    val al by animF(targetA, tween(450))
+    val bl = animF(if (isActive || !follow) 0f else (dist - 1).coerceIn(0, 4) * 0.8f, tween(450)).value.dp
     val side = when {
         duet && line.voice == 2 -> 2
         duet && line.voice == 9 -> 1
@@ -333,49 +339,97 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
                 Key.DirectionUp, Key.DirectionDown -> if (vm.lyrFull) {
                     follow = false
                     val step = if (e.key == Key.DirectionUp) -260 else 260
-                    scope.launch { sc.animateScrollTo((sc.value + step).coerceIn(0, sc.maxValue)) }
+                    scope.launch { kotlinx.coroutines.withContext(ForcedMotion) { sc.animateScrollTo((sc.value + step).coerceIn(0, sc.maxValue)) } }
                     true
-                } else false
+                } else if (e.key == Key.DirectionDown) { vm.lyrMenu = true; true } else false
+                Key.Menu -> { vm.lyrMenu = true; true }
                 else -> false
             }
         }
         .focusable()
         .then(if (focused) Modifier.border(2.dp, P.fg.copy(alpha = 0.85f), RoundedCornerShape(20.dp)) else Modifier)
+    // estrofa que va sonando, calculada por el largo de cada una (la letra suele empezar tras la intro y acabar antes)
+    val cum = remember(paras) {
+        val w = paras.map { it.length.coerceAtLeast(20).toFloat() }
+        val tot = w.sum().coerceAtLeast(1f)
+        var acc = 0f
+        w.map { acc += it; acc / tot }
+    }
+    val cur by androidx.compose.runtime.remember(paras, cum) {
+        androidx.compose.runtime.derivedStateOf {
+            val dur = vm.durMs
+            if (dur <= 0 || paras.isEmpty()) 0
+            else {
+                val f = ((live.value.toFloat() / dur - 0.07f) / 0.86f).coerceIn(0f, 0.9999f)
+                cum.indexOfFirst { f < it }.coerceAtLeast(0)
+            }
+        }
+    }
+    // dónde queda cada estrofa (para centrar la que suena)
+    val tops = remember(l) { androidx.compose.runtime.mutableStateMapOf<Int, Pair<Int, Int>>() }
     BoxWithConstraints(Modifier.fillMaxSize().then(keys)) {
         val hPx = constraints.maxHeight
-        // se mueve despacio: la letra suele empezar después de la intro y acabar antes del final
-        LaunchedEffect(follow, sc.maxValue) {
+        val padTop = hPx / 3
+        LaunchedEffect(follow, cur, tops.size, sc.maxValue) {
             if (!follow) return@LaunchedEffect
-            while (true) {
-                val dur = vm.durMs
-                if (dur > 0 && sc.maxValue > 0) {
-                    val f = ((live.value.toFloat() / dur - 0.08f) / 0.84f).coerceIn(0f, 1f)
-                    val target = (sc.maxValue * f).toInt()
-                    if (kotlin.math.abs(target - sc.value) > 4) runCatching { sc.animateScrollTo(target, tween(1200, easing = LinearEasing)) }
-                    else delay(1200)
-                } else delay(1000)
-            }
+            val (y, h) = tops[cur] ?: return@LaunchedEffect
+            val target = (padTop + y + h / 2 - hPx / 2).coerceIn(0, sc.maxValue)
+            if (kotlin.math.abs(target - sc.value) > 4) runCatching { kotlinx.coroutines.withContext(ForcedMotion) { sc.animateScrollTo(target, tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing)) } }
         }
-        Column(Modifier.fillMaxSize().fadeEdges(0.1f, 0.16f)
+        Column(Modifier.fillMaxSize().fadeEdges(0.14f, 0.2f)
             .then(if (tv) Modifier else Modifier.clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false })
-            .verticalScroll(sc).padding(horizontal = 20.dp, vertical = (hPx / 4f / androidx.compose.ui.platform.LocalDensity.current.density).dp),
+            .verticalScroll(sc).padding(horizontal = 22.dp)
+            .padding(top = with(androidx.compose.ui.platform.LocalDensity.current) { padTop.toDp() }, bottom = with(androidx.compose.ui.platform.LocalDensity.current) { (hPx / 2).toDp() }),
             horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            verticalArrangement = Arrangement.spacedBy(30.dp)) {
             paras.forEachIndexed { k, p ->
-                if (chorus[k]) Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
-                    if (!center) Box(Modifier.padding(end = 12.dp).width(3.dp).fillMaxHeight().clip(RoundedCornerShape(2.dp)).background(lc.copy(alpha = 0.5f)))
-                    Column(Modifier.weight(1f), horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
-                        Text("CORO", color = lc.copy(alpha = 0.6f), fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, letterSpacing = 1.5.sp, modifier = Modifier.padding(bottom = 4.dp))
-                        Text(p, color = lc, fontWeight = FontWeight.ExtraBold, fontSize = fs, lineHeight = fs * 1.45f, textAlign = if (center) TextAlign.Center else TextAlign.Start)
+                val on = k == cur
+                val a by animF(
+                    when { on -> 1f; k < cur -> 0.32f; else -> (0.55f - 0.08f * (k - cur - 1)).coerceAtLeast(0.3f) }, tween(600))
+                val s by animF(if (on) 1f else 0.94f, tween(600))
+                Column(Modifier.fillMaxWidth()
+                    .onGloballyPositioned { tops[k] = it.positionInParent().y.toInt() to it.size.height }
+                    .graphicsLayer {
+                        alpha = a; scaleX = s; scaleY = s
+                        transformOrigin = TransformOrigin(if (center) 0.5f else 0f, 0.5f)
+                    },
+                    horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
+                    if (chorus[k]) Text("CORO", color = lc.copy(alpha = 0.7f), fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, letterSpacing = 2.sp,
+                        modifier = Modifier.padding(bottom = 6.dp).clip(RoundedCornerShape(50)).background(lc.copy(alpha = 0.12f)).padding(horizontal = 10.dp, vertical = 3.dp))
+                    p.lines().forEach { ln ->
+                        Text(ln.trim(), color = lc, fontWeight = if (on) FontWeight.ExtraBold else FontWeight.SemiBold, fontSize = fs, lineHeight = fs * 1.32f,
+                            textAlign = if (center) TextAlign.Center else TextAlign.Start, modifier = Modifier.padding(vertical = 2.dp))
                     }
                 }
-                else Text(p, color = lc.copy(alpha = 0.88f), fontWeight = FontWeight.Bold, fontSize = fs, lineHeight = fs * 1.45f,
-                    textAlign = if (center) TextAlign.Center else TextAlign.Start, modifier = Modifier.fillMaxWidth())
             }
         }
+        // aviso: esta letra no tiene tiempos (en el celular, tocarlo la sincroniza con IA)
+        val id = vm.curId
+        if (!tv) Text("Letra sin tiempos · Sincronizar con IA",
+            color = P.fg.copy(alpha = 0.8f), fontWeight = FontWeight.Bold, fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp).clip(RoundedCornerShape(50)).background(P.bg.copy(alpha = 0.6f))
+                .then(if (!tv && id != null && vm.aiBusy == null) Modifier.clickable { vm.aiRun(id, "sync") } else Modifier)
+                .padding(horizontal = 12.dp, vertical = 5.dp))
         if (!follow && !tv) BackToNow(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) { follow = true }
-        if (tv && focused) Text(if (vm.lyrFull) "▲ ▼ mueve la letra  ·  OK sale" else "OK para pantalla completa",
+        // la ayuda del control sale solo un momento al llegar a la letra (antes se quedaba fija)
+        var hint by remember { mutableStateOf(false) }
+        LaunchedEffect(focused, vm.lyrFull) { hint = focused; if (focused) { delay(2500); hint = false } }
+        if (tv && hint) Text(if (vm.lyrFull) "▲ ▼ mueve la letra  ·  OK sale" else "OK pantalla completa  ·  ▼ opciones",
             color = P.fg, fontWeight = FontWeight.Bold, fontSize = 13.sp,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(RoundedCornerShape(50)).background(P.bg.copy(alpha = 0.75f)).padding(horizontal = 14.dp, vertical = 6.dp))
     }
+}
+
+
+/**
+ * Las animaciones de la letra se ven aunque el sistema las tenga apagadas (muchos TV box vienen con las
+ * escalas de animación en 0 y la letra saltaba de golpe).
+ */
+private object ForcedMotion : androidx.compose.ui.MotionDurationScale { override val scaleFactor: Float get() = 1f }
+
+@Composable
+private fun animF(target: Float, spec: androidx.compose.animation.core.AnimationSpec<Float>): State<Float> {
+    val a = remember { androidx.compose.animation.core.Animatable(target) }
+    LaunchedEffect(target) { kotlinx.coroutines.withContext(ForcedMotion) { a.animateTo(target, spec) } }
+    return a.asState()
 }

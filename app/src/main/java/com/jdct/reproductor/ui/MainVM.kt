@@ -588,6 +588,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     /** Se abrió el reproductor desde «Ver en grande» de Personalizar */
     var fromPfx by mutableStateOf(false)
     var lyrFull by mutableStateOf(false)
+    /** el menú ⋮ de la letra (en el televisor se abre con ▼, porque el control no llega al botón) */
+    var lyrMenu by mutableStateOf(false)
     var bgVersion by mutableIntStateOf(0)
 
     // ---------- letra: una sola pantalla (✎ Texto + ⏱ Sincronizar) ----------
@@ -1743,7 +1745,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     // ---------- navegación ----------
     fun openPage(p: String) { pages.add(p); tipOnce(p) }
-    fun canGoBack() = saverLock || carMode || tip != null || tourStep >= 0 || onbStep >= 1 || sheet != null || pages.isNotEmpty() || playerOpen || selMode || selLists.isNotEmpty() || group != null || screen != "library" || dlStack.isNotEmpty() || searching || query.isNotEmpty()
+    fun canGoBack() = saverLock || carMode || tip != null || tourStep >= 0 || onbStep >= 1 || sheet != null || pages.isNotEmpty() || playerOpen || selMode || selLists.isNotEmpty() || group != null || screen != "library" || dlStack.isNotEmpty() || searching || query.isNotEmpty() || lyrMenu
     fun back() {
         when {
             saverLock -> Unit
@@ -1762,6 +1764,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 if (p == "pfx") pfxSnap = null
             }
             playerOpen && qPanel > 0 -> qPanel = 0
+            lyrMenu -> lyrMenu = false
             // letra en pantalla completa: «atrás» primero vuelve al reproductor normal
             playerOpen && lyrFull -> lyrFull = false
             playerOpen -> closePlayer()

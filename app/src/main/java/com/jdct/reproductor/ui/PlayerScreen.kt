@@ -1,6 +1,8 @@
 package com.jdct.reproductor.ui
 
 import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.ui.focus.onFocusChanged
+import com.jdct.reproductor.tvKeepFocus
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
@@ -780,22 +782,49 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
             }
             Btn("Listo", "pri", modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { vm.lyrAdjust = false; vm.lyrMoved = 0 }
         }
-        if (l != null) Box(Modifier.align(Alignment.BottomEnd).padding(10.dp).tourTarget(vm, "lyrmenu")) {
-            var menu by remember { mutableStateOf(false) }
-            SmallRound(Icons.Rounded.MoreVert, "Opciones de la letra") { menu = true }
-            DropdownMenu(menu, { menu = false }, containerColor = P.surface2) {
-                @Composable fun Item(icon: androidx.compose.ui.graphics.vector.ImageVector, t: String, on: () -> Unit) =
-                    DropdownMenuItem(text = { Text(t, color = P.fg, fontWeight = FontWeight.SemiBold) }, leadingIcon = { Icon(icon, null, tint = P.fg) }, onClick = { menu = false; on() })
-                Item(if (vm.lyrFull) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, if (vm.lyrFull) "Salir de pantalla completa" else "Pantalla completa") { vm.lyrFull = !vm.lyrFull }
-                if (l.synced) Item(Icons.Rounded.Tune, "Ajustar tiempo (va adelantada o atrasada)") { vm.lyrAdjust = true }
-                Item(Icons.Rounded.Palette, "Colores y alineación de la letra") { vm.sheet = Sheet.LyrColors }
+        if (l != null) {
+            val opts = buildList<Triple<androidx.compose.ui.graphics.vector.ImageVector, String, () -> Unit>> {
+                add(Triple(if (vm.lyrFull) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen, if (vm.lyrFull) "Salir de pantalla completa" else "Pantalla completa") { vm.lyrFull = !vm.lyrFull })
+                if (l.synced) add(Triple(Icons.Rounded.Tune, "Ajustar tiempo (va adelantada o atrasada)") { vm.lyrAdjust = true })
+                add(Triple(Icons.Rounded.Palette, "Colores y alineación de la letra") { vm.sheet = Sheet.LyrColors })
                 // si la letra no es la correcta (otra versión, sin tiempos…), se puede buscar otra
-                Item(Icons.Rounded.Search, "Buscar otra letra") { vm.sheet = Sheet.LyrSearch(id) }
-                Item(Icons.Rounded.AutoAwesome, "Sincronizar con IA") { vm.aiRun(id, "sync") }
-                Item(Icons.Rounded.AutoAwesome, "Escribir de nuevo con IA (desde esta canción)") { vm.aiRun(id, "write") }
-                Item(Icons.Rounded.Timer, "Sincronizar") { vm.openLyrEditor(id, "sync") }
-                Item(Icons.Rounded.FormatSize, "Tamaño de letra") { vm.lyrSize = (vm.lyrSize + 1) % 3 }
-                Item(Icons.Rounded.Edit, "Editar letra") { vm.openLyrEditor(id, "text") }
+                add(Triple(Icons.Rounded.Search, "Buscar otra letra") { vm.sheet = Sheet.LyrSearch(id) })
+                add(Triple(Icons.Rounded.AutoAwesome, "Sincronizar con IA") { vm.aiRun(id, "sync") })
+                add(Triple(Icons.Rounded.AutoAwesome, "Escribir de nuevo con IA (desde esta canción)") { vm.aiRun(id, "write") })
+                add(Triple(Icons.Rounded.Timer, "Sincronizar") { vm.openLyrEditor(id, "sync") })
+                add(Triple(Icons.Rounded.FormatSize, "Tamaño de letra") { vm.lyrSize = (vm.lyrSize + 1) % 3 })
+                add(Triple(Icons.Rounded.Edit, "Editar letra") { vm.openLyrEditor(id, "text") })
+            }
+            Box(Modifier.align(Alignment.BottomEnd).padding(10.dp).tourTarget(vm, "lyrmenu")) {
+                SmallRound(Icons.Rounded.MoreVert, "Opciones de la letra") { vm.lyrMenu = true }
+                if (!com.jdct.reproductor.Tv.isOn) DropdownMenu(vm.lyrMenu, { vm.lyrMenu = false }, containerColor = P.surface2) {
+                    opts.forEach { (icon, t, on) ->
+                        DropdownMenuItem(text = { Text(t, color = P.fg, fontWeight = FontWeight.SemiBold) }, leadingIcon = { Icon(icon, null, tint = P.fg) }, onClick = { vm.lyrMenu = false; on() })
+                    }
+                }
+            }
+            // televisor: un panel dentro de la letra (el menú flotante no recibía «Atrás» y el sistema sacaba la app)
+            if (com.jdct.reproductor.Tv.isOn && vm.lyrMenu) {
+                val first = remember { androidx.compose.ui.focus.FocusRequester() }
+                LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
+                Box(Modifier.fillMaxSize().background(P.bg.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                    Column(Modifier.padding(16.dp).widthIn(max = 460.dp).clip(RoundedCornerShape(18.dp)).background(P.surface2).tvKeepFocus()
+                        .verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+                        Text("Opciones de la letra", color = P.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+                        opts.forEachIndexed { k, (icon, t, on) ->
+                            var f by remember { mutableStateOf(false) }
+                            Row(Modifier.fillMaxWidth()
+                                .then(if (k == 0) Modifier.focusRequester(first) else Modifier)
+                                .onFocusChanged { f = it.isFocused }
+                                .background(if (f) P.fg.copy(alpha = 0.16f) else Color.Transparent)
+                                .clickable { vm.lyrMenu = false; on() }
+                                .padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(icon, null, tint = P.fg, modifier = Modifier.size(22.dp))
+                                Text(t, color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, modifier = Modifier.padding(start = 14.dp))
+                            }
+                        }
+                    }
+                }
             }
         }
     }

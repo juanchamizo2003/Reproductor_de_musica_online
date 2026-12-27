@@ -155,6 +155,13 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.22" to listOf(
+            "Letra sin tiempos más clara: resalta la estrofa que va sonando y la deja en el centro; las demás quedan tenues",
+            "Letra sin tiempos: un botón arriba para sincronizarla con IA",
+            "Televisor: con la letra elegida, ▼ abre sus opciones (editar, sincronizar, buscar otra letra); antes el control no llegaba al ⋮",
+            "Televisor: la letra se desliza suave aunque el aparato tenga las animaciones apagadas",
+            "Televisor: la ayuda del control sobre la letra sale solo un momento",
+        ),
         "10.21" to listOf(
             "Arreglado: a veces, justo después de actualizar, la música sonaba pero la app no dejaba poner otra canción ni pausar",
         ),
