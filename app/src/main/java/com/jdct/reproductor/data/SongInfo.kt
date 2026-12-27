@@ -23,7 +23,7 @@ object SongInfo {
     private var loaded = false
     private val lock = Any()
 
-    private fun file() = runCatching { File(Store.filesDir, "info_canciones.json") }.getOrNull()
+    private fun file() = runCatching { File(Store.filesDir, "info_canciones2.json") }.getOrNull()
 
     private fun load() {
         if (loaded) return
@@ -81,6 +81,12 @@ object SongInfo {
         val r = best ?: return null
         if (bestS < 2.2) return null   // no se parece lo suficiente: mejor no mostrar datos equivocados
         val album = r.optString("collectionName").replace(Regex("""\s*-\s*(Single|EP)$"""), "").trim()
-        return Info(album, r.optString("primaryGenreName"), r.optString("artistName"))
+        // los invitados vienen en el nombre de la canción: «La Modelo (feat. Cardi B)»
+        val main0 = r.optString("artistName")
+        val feats = NameClean.featured(r.optString("trackName"), main0).filter { f -> !main0.contains(f, true) }
+        val artists = if (feats.isEmpty()) main0 else "$main0 ft. ${feats.joinToString(", ")}"
+        // del álbum también se quita el «(feat. …)»
+        val alb = album.replace(Regex("""\s*[\(\[]\s*(feat\.?|ft\.?|con|with)\s[^)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "").trim()
+        return Info(alb, r.optString("primaryGenreName"), artists)
     }
 }
