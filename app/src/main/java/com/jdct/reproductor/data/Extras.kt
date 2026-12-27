@@ -155,6 +155,9 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.21" to listOf(
+            "Arreglado: a veces, justo después de actualizar, la música sonaba pero la app no dejaba poner otra canción ni pausar",
+        ),
         "10.20" to listOf(
             "«Atrás» con el buscador de la biblioteca abierto lo cierra; antes cerraba la app",
             "Televisor: desde un buscador, ◀ ▶ llegan a los botones de al lado (micrófono, cerrar, buscar)",

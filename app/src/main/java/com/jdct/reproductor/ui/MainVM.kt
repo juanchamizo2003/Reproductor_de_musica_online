@@ -966,12 +966,26 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Conectarse al servicio de música. Si falla (pasa justo después de instalar o actualizar, mientras Android
+     * termina) o el servicio se cae, se vuelve a intentar: antes la pantalla quedaba sin poder manejar la música.
+     */
+    private var connectTries = 0
+    private var vmCleared = false
     private fun connect() {
+        if (vmCleared) return
         val token = SessionToken(ctx, ComponentName(ctx, PlaybackService::class.java))
-        val f = MediaController.Builder(ctx, token).buildAsync()
+        val f = MediaController.Builder(ctx, token)
+            .setListener(object : MediaController.Listener {
+                override fun onDisconnected(mc: MediaController) {
+                    if (controller === mc) { controller = null; retryConnect() }
+                }
+            })
+            .buildAsync()
         future = f
         f.addListener({
-            val c = runCatching { f.get() }.getOrNull() ?: return@addListener
+            val c = runCatching { f.get() }.getOrNull() ?: run { retryConnect(); return@addListener }
+            connectTries = 0
             controller = c
             c.addListener(object : Player.Listener {
                 override fun onEvents(player: Player, events: Player.Events) = sync()
@@ -979,6 +993,14 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             sync()
             maybeResume(c)
         }, ContextCompat.getMainExecutor(ctx))
+    }
+
+    private fun retryConnect() {
+        if (vmCleared) return
+        val wait = minOf(500L shl minOf(connectTries, 4), 5000L)
+        connectTries++
+        android.util.Log.w("JdctVM", "sin conexión con el reproductor; reintento en $wait ms")
+        viewModelScope.launch { delay(wait); if (controller == null && !vmCleared) connect() }
     }
 
     /** Lo que ya sonó en esta sesión (la más reciente primero), para volver a escucharlo desde la cola. */
@@ -1360,6 +1382,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        vmCleared = true
         future?.let { MediaController.releaseFuture(it) }
         com.jdct.reproductor.Cast.stopReceiving(ctx)
         com.jdct.reproductor.Cast.stopDiscovery(ctx)
