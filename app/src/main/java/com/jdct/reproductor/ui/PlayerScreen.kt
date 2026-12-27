@@ -277,7 +277,8 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                     Box(
                         (if (showLyr) Modifier.fillMaxWidth() else Modifier.fillMaxWidth(minOf(pfx.cov / 100f, if (futur && pfx.animated()) 1f / fxExtent(pfx) else 1f)).widthIn(max = if (pfx.cov >= 100) 2000.dp else (4 * pfx.cov).dp))
                             // letra en pantalla completa: usa todo el alto, no solo el cuadrado de la portada
-                            .then(if (showLyr && vm.lyrFull) Modifier.fillMaxSize() else Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true))
+                            // (pantalla ancha: la letra también usa todo su espacio, no un cuadrado)
+                            .then(if (showLyr && (vm.lyrFull || wide)) Modifier.fillMaxSize() else Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true))
                             .tourTarget(vm, "cover")
                             .onGloballyPositioned { coverRect = it.boundsInRoot() }
                             .reflection(refl)
@@ -432,8 +433,10 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                 else Box(Modifier.height(6.dp))
             }
             if (wide) Row(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                coverPart(Modifier.weight(0.42f).fillMaxHeight().padding(top = 4.dp, bottom = if (refl) 60.dp else 16.dp, end = 32.dp))
-                Column(Modifier.weight(0.58f).fillMaxHeight(), verticalArrangement = Arrangement.Center) { restPart() }
+                // con la letra abierta, la letra ocupa más ancho (y casi todo en pantalla completa)
+                val lw = if (showLyr) (if (vm.lyrFull) 0.66f else 0.54f) else 0.42f
+                coverPart(Modifier.weight(lw).fillMaxHeight().padding(top = 4.dp, bottom = if (refl) 60.dp else 16.dp, end = 32.dp))
+                Column(Modifier.weight(1f - lw).fillMaxHeight(), verticalArrangement = Arrangement.Center) { restPart() }
             }
             else Column(Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
                 coverPart(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp, bottom = if (refl) 70.dp else 18.dp))
@@ -718,7 +721,8 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
     val id = s.id
     val ver by LyricsRepo.version.collectAsState()
     val lyrics by produceState<com.jdct.reproductor.data.Lyrics?>(null, id, ver) { value = withContext(Dispatchers.IO) { LyricsRepo.load(id) } }
-    val sizes = LYR_SIZES
+    // en el televisor se lee de lejos: la letra va más grande
+    val sizes = if (com.jdct.reproductor.Tv.isOn) LYR_SIZES.map { it * 1.25f } else LYR_SIZES
     // centrada o a la izquierda (en el televisor, centrada si no se eligió)
     val center = align == "center" || (align == "auto" && com.jdct.reproductor.Tv.isOn)
     // fondo: la portada desenfocada y oscurecida, así se lee aunque la portada o el fondo sean claros

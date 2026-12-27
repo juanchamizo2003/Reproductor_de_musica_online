@@ -1739,6 +1739,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 if (p == "pfx") pfxSnap = null
             }
             playerOpen && qPanel > 0 -> qPanel = 0
+            // letra en pantalla completa: «atrás» primero vuelve al reproductor normal
+            playerOpen && lyrFull -> lyrFull = false
             playerOpen -> closePlayer()
             selMode -> endSel()
             selLists.isNotEmpty() -> selLists.clear()

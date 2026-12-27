@@ -155,6 +155,14 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.18" to listOf(
+            "Televisor: la letra se maneja con el control. Llega a ella con las flechas y OK la pone en pantalla completa",
+            "En pantalla completa, ▲ ▼ eligen una línea y OK salta a esa parte de la canción",
+            "Televisor: la letra va más grande y ocupa más espacio al lado de los controles",
+            "«Atrás» con la letra en pantalla completa vuelve al reproductor, ya no lo cierra",
+            "Con el tema claro, la letra se lee mejor sobre la portada",
+            "Televisor: el buscador de Descargar ya no tiembla cuando salen las búsquedas recientes",
+        ),
         "10.17" to listOf(
             "Nuevo diseño de la letra: la línea que suena va en el centro, más grande, y las demás se desvanecen",
             "Fondo con la portada desenfocada y sus colores en movimiento",

@@ -437,7 +437,11 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
 
     // al cerrar el teclado (botón atrás) también se cierran las sugerencias
     val imeOn = WindowInsets.isImeVisible
-    LaunchedEffect(imeOn) { if (!imeOn && focused) focus.clearFocus() }
+    // (en el televisor no: ahí el teclado se esconde solo al pasar por el buscador, y soltar el foco hacía que
+    // volviera enseguida, una y otra vez: las búsquedas recientes aparecían y desaparecían y la pantalla temblaba)
+    LaunchedEffect(imeOn) { if (!imeOn && focused && !com.jdct.reproductor.Tv.isOn) focus.clearFocus() }
+    // televisor: las recientes siguen abiertas mientras el foco esté en el buscador o en una de ellas
+    var inSearch by remember { mutableStateOf(false) }
     // sugerencias mientras escribe (espera un instante para no pedir una por cada letra)
     LaunchedEffect(Search.q, focused) {
         val t = Search.q.trim()
@@ -456,10 +460,10 @@ private fun SearchView(vm: MainVM, data: Data, act: DlActions) {
             }
 
             // buscador: una píldora; al abrir historial o sugerencias se despliega hacia abajo
-            val hist = if (focused && Search.q.isBlank()) DlStore.history.take(8) else emptyList()
+            val hist = if ((focused || (inSearch && com.jdct.reproductor.Tv.isOn)) && Search.q.isBlank()) DlStore.history.take(8) else emptyList()
             val open = sugs.isNotEmpty() || hist.isNotEmpty()
             val shape = RoundedCornerShape(if (open) 20.dp else 26.dp)
-            Column(Modifier.padding(top = 16.dp).tourTarget(vm, "dlsearch").fillMaxWidth().clip(shape).background(P.surface2)
+            Column(Modifier.padding(top = 16.dp).tourTarget(vm, "dlsearch").fillMaxWidth().onFocusChanged { inSearch = it.hasFocus }.clip(shape).background(P.surface2)
                 .border(1.dp, if (focused) P.line else Color.Transparent, shape)) {
                 Row(Modifier.fillMaxWidth().height(52.dp).padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Search, null, tint = P.muted, modifier = Modifier.size(20.dp))

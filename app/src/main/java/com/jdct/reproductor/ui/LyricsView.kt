@@ -14,6 +14,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -73,6 +82,7 @@ import com.jdct.reproductor.data.LrcLine
 import com.jdct.reproductor.data.Lyrics
 import com.jdct.reproductor.data.Song
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /*
  * Diseño de la letra: la línea que suena en el centro y más grande, las demás se desvanecen y desenfocan según
@@ -92,8 +102,9 @@ fun LyricsBackdrop(s: Song, c1: Color, c2: Color) {
     val t = rememberInfiniteTransition(label = "fondoLetra")
     val a = t.animateFloat(0f, 1f, infiniteRepeatable(tween(16000, easing = LinearEasing), RepeatMode.Reverse), label = "mov")
     // (sin desenfoque, en Android 11 o menos, se oscurece un poco más para que la portada no distraiga)
-    val scrim = if (blurOk) 0.6f else 0.74f
     val bg = P.bg
+    // con el tema claro, la portada se aclara más: si no, la letra gris se confundía con los colores de fondo
+    val scrim = when { bg.luminance() > 0.5f -> if (blurOk) 0.74f else 0.84f; blurOk -> 0.6f; else -> 0.74f }
     Box(Modifier.fillMaxSize().drawBehind {
         drawRect(bg.copy(alpha = scrim))
         val w = size.width; val h = size.height; val k = a.value
@@ -149,15 +160,43 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
     var follow by remember(l) { mutableStateOf(true) }
     var snapped by remember(l) { mutableStateOf(false) }
     val dragged by st.interactionSource.collectIsDraggedAsState()
+    // televisor: con el control se elige una línea (▲▼) y OK salta a esa parte
+    val tv = com.jdct.reproductor.Tv.isOn
+    var cursor by remember(l) { mutableStateOf<Int?>(null) }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.lyrFull) { if (!vm.lyrFull) cursor = null }
+    // sin tocar el control unos segundos, vuelve a seguir la canción
+    LaunchedEffect(cursor) { if (cursor != null) { delay(15000); cursor = null } }
     LaunchedEffect(dragged) { if (dragged) follow = false }
     // al soltar, a los 6 segundos vuelve sola a la línea que suena
     LaunchedEffect(follow, dragged) { if (!follow && !dragged) { delay(6000); follow = true } }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val keys = if (!tv) Modifier else Modifier
+        .onFocusChanged { focused = it.isFocused }
+        .onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (e.key) {
+                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                    val c = cursor
+                    when {
+                        !vm.lyrFull -> vm.lyrFull = true
+                        c != null -> { vm.seek(lines[c].ms); cursor = null; follow = true }
+                        else -> vm.lyrFull = false
+                    }
+                    true
+                }
+                Key.DirectionUp -> if (vm.lyrFull) { cursor = ((cursor ?: active) - 1).coerceAtLeast(0); true } else false
+                Key.DirectionDown -> if (vm.lyrFull) { cursor = ((cursor ?: active.coerceAtLeast(0)) + 1).coerceAtMost(lines.lastIndex); true } else false
+                else -> false
+            }
+        }
+        .focusable()
+        .then(if (focused) Modifier.border(2.dp, P.fg.copy(alpha = 0.85f), RoundedCornerShape(20.dp)) else Modifier)
+    BoxWithConstraints(Modifier.fillMaxSize().then(keys)) {
         val half = maxHeight / 2
-        // la línea que suena queda en el centro, con un deslizamiento suave
-        LaunchedEffect(active, follow, maxHeight) {
-            if (!follow) return@LaunchedEffect
-            val target = active.coerceAtLeast(0)
+        // la línea que suena (o la elegida con el control) queda en el centro, con un deslizamiento suave
+        LaunchedEffect(active, follow, maxHeight, cursor) {
+            if (!follow && cursor == null) return@LaunchedEffect
+            val target = (cursor ?: active).coerceAtLeast(0)
             fun delta(): Float? {
                 val info = st.layoutInfo
                 val it = info.visibleItemsInfo.firstOrNull { it.index == target } ?: return null
@@ -175,30 +214,36 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
             else runCatching { st.animateScrollBy(d, tween(650, easing = FastOutSlowInEasing)) }
         }
         LazyColumn(state = st,
-            modifier = Modifier.fillMaxSize().fadeEdges(0.16f, 0.2f).clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false },
+            modifier = Modifier.fillMaxSize().fadeEdges(0.16f, 0.2f)
+                .then(if (tv) Modifier else Modifier.clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false }),
+            userScrollEnabled = !tv,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = half)) {
             itemsIndexed(lines) { i, line ->
                 val a = active
                 val prev = lines.getOrNull(i - 1)
                 // más aire entre estrofas: después de una pausa larga o de una parte sin voz
                 val stanza = prev != null && (isGap(prev.text) || line.ms - prev.ms > 7000) && !isGap(line.text)
-                LyricLine(vm, lines, i, line, i == a, kotlin.math.abs(i - a), i < a, follow, live, kara, lineColor,
-                    if (line.text.length > 42) fs * 0.86f else fs, center, duet, stanza)
+                LyricLine(vm, lines, i, line, i == a, kotlin.math.abs(i - a), i < a, follow && cursor == null, live, kara, lineColor,
+                    if (line.text.length > 42) fs * 0.86f else fs, center, duet, stanza, picked = i == cursor)
             }
         }
-        if (!follow) BackToNow(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) { follow = true }
+        if (!follow && !tv) BackToNow(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) { follow = true }
+        // televisor: cómo se usa con el control
+        if (tv && focused) Text(if (vm.lyrFull) "▲ ▼ elige una línea  ·  OK salta ahí" else "OK para pantalla completa",
+            color = P.fg, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(RoundedCornerShape(50)).background(P.bg.copy(alpha = 0.75f)).padding(horizontal = 14.dp, vertical = 6.dp))
     }
 }
 
 @Composable
 private fun LyricLine(vm: MainVM, lines: List<LrcLine>, i: Int, line: LrcLine, isActive: Boolean, dist: Int, past: Boolean, follow: Boolean,
-                      live: State<Long>, kara: Color?, lineColor: Color, fs: TextUnit, center: Boolean, duet: Boolean, stanza: Boolean) {
+                      live: State<Long>, kara: Color?, lineColor: Color, fs: TextUnit, center: Boolean, duet: Boolean, stanza: Boolean, picked: Boolean = false) {
     val vc = VOICE_COLORS[line.voice]
     val lc = readable(vc ?: lineColor, P.bg)
     // la que suena crece un poco; las demás se apagan (las ya cantadas más que las que vienen) y se desenfocan con la distancia
     val sc by animateFloatAsState(if (isActive) 1f else 0.9f, spring(dampingRatio = 0.75f, stiffness = 260f), label = "tam")
     val targetA = when {
-        isActive -> 1f
+        isActive || picked -> 1f
         !follow -> 0.7f
         else -> ((if (past) 0.4f else 0.62f) - (dist - 1).coerceAtLeast(0) * 0.07f).coerceAtLeast(0.16f)
     }
@@ -215,8 +260,11 @@ private fun LyricLine(vm: MainVM, lines: List<LrcLine>, i: Int, line: LrcLine, i
     val tAlign = when (side) { 2 -> TextAlign.End; 1 -> TextAlign.Center; else -> TextAlign.Start }
     val ox = when (side) { 2 -> 1f; 1 -> 0.5f; else -> 0f }
     Column(Modifier.fillMaxWidth()
-        .then(if (vm.lyrFull) Modifier.clickable { vm.seek(line.ms) } else Modifier)
-        .padding(top = if (stanza) 24.dp else 8.dp, bottom = 8.dp)
+        .then(if (vm.lyrFull && !com.jdct.reproductor.Tv.isOn) Modifier.clickable { vm.seek(line.ms) } else Modifier)
+        .padding(top = if (stanza) 16.dp else 0.dp)
+        // la línea elegida con el control se marca con un fondo suave
+        .then(if (picked) Modifier.clip(RoundedCornerShape(12.dp)).background(P.fg.copy(alpha = 0.16f)) else Modifier)
+        .padding(top = 8.dp, bottom = 8.dp, start = if (picked) 10.dp else 0.dp, end = if (picked) 10.dp else 0.dp)
         .graphicsLayer { scaleX = sc; scaleY = sc; alpha = al; transformOrigin = TransformOrigin(ox, 0.5f) }
         .then(if (bl > 0.3.dp) Modifier.blur(bl, BlurredEdgeTreatment.Unbounded) else Modifier),
         horizontalAlignment = hAlign) {
@@ -272,7 +320,28 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
     LaunchedEffect(follow, dragged) { if (!follow && !dragged) { delay(8000); follow = true } }
     val live = rememberLivePos(vm)
     val lc = readable(lineColor, P.bg)
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // televisor: OK abre la pantalla completa; ahí ▲▼ mueven la letra
+    val tv = com.jdct.reproductor.Tv.isOn
+    var focused by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val keys = if (!tv) Modifier else Modifier
+        .onFocusChanged { focused = it.isFocused }
+        .onPreviewKeyEvent { e ->
+            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (e.key) {
+                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> { vm.lyrFull = !vm.lyrFull; true }
+                Key.DirectionUp, Key.DirectionDown -> if (vm.lyrFull) {
+                    follow = false
+                    val step = if (e.key == Key.DirectionUp) -260 else 260
+                    scope.launch { sc.animateScrollTo((sc.value + step).coerceIn(0, sc.maxValue)) }
+                    true
+                } else false
+                else -> false
+            }
+        }
+        .focusable()
+        .then(if (focused) Modifier.border(2.dp, P.fg.copy(alpha = 0.85f), RoundedCornerShape(20.dp)) else Modifier)
+    BoxWithConstraints(Modifier.fillMaxSize().then(keys)) {
         val hPx = constraints.maxHeight
         // se mueve despacio: la letra suele empezar después de la intro y acabar antes del final
         LaunchedEffect(follow, sc.maxValue) {
@@ -287,7 +356,8 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
                 } else delay(1000)
             }
         }
-        Column(Modifier.fillMaxSize().fadeEdges(0.1f, 0.16f).clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false }
+        Column(Modifier.fillMaxSize().fadeEdges(0.1f, 0.16f)
+            .then(if (tv) Modifier else Modifier.clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false })
             .verticalScroll(sc).padding(horizontal = 20.dp, vertical = (hPx / 4f / androidx.compose.ui.platform.LocalDensity.current.density).dp),
             horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -303,6 +373,9 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
                     textAlign = if (center) TextAlign.Center else TextAlign.Start, modifier = Modifier.fillMaxWidth())
             }
         }
-        if (!follow) BackToNow(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) { follow = true }
+        if (!follow && !tv) BackToNow(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) { follow = true }
+        if (tv && focused) Text(if (vm.lyrFull) "▲ ▼ mueve la letra  ·  OK sale" else "OK para pantalla completa",
+            color = P.fg, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).clip(RoundedCornerShape(50)).background(P.bg.copy(alpha = 0.75f)).padding(horizontal = 14.dp, vertical = 6.dp))
     }
 }
