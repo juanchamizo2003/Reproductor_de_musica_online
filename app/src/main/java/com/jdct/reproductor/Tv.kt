@@ -79,6 +79,9 @@ fun androidx.compose.ui.Modifier.tvTextInput(): androidx.compose.ui.Modifier = i
             // sin escribir, el campo no se queda con arriba y abajo (los usaba para mover el cursor)
             Key.DirectionDown -> fm.moveFocus(FocusDirection.Down)
             Key.DirectionUp -> fm.moveFocus(FocusDirection.Up)
+            // tampoco con los lados: así se llega a los botones de al lado (micrófono, cerrar, buscar)
+            Key.DirectionRight -> fm.moveFocus(FocusDirection.Right)
+            Key.DirectionLeft -> fm.moveFocus(FocusDirection.Left)
             else -> false
         }
     }.then(if (focusedSt.value) androidx.compose.ui.Modifier.background(mark, androidx.compose.foundation.shape.RoundedCornerShape(8.dp)) else androidx.compose.ui.Modifier)

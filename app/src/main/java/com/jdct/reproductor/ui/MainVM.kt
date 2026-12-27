@@ -1720,7 +1720,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     // ---------- navegación ----------
     fun openPage(p: String) { pages.add(p); tipOnce(p) }
-    fun canGoBack() = saverLock || carMode || tip != null || tourStep >= 0 || onbStep >= 1 || sheet != null || pages.isNotEmpty() || playerOpen || selMode || selLists.isNotEmpty() || group != null || screen != "library" || dlStack.isNotEmpty()
+    fun canGoBack() = saverLock || carMode || tip != null || tourStep >= 0 || onbStep >= 1 || sheet != null || pages.isNotEmpty() || playerOpen || selMode || selLists.isNotEmpty() || group != null || screen != "library" || dlStack.isNotEmpty() || searching || query.isNotEmpty()
     fun back() {
         when {
             saverLock -> Unit
