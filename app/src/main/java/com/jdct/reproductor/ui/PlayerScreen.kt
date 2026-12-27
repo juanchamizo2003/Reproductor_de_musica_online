@@ -329,13 +329,15 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                     val theirs = onInfo?.artists.orEmpty()
                     if (theirs.isNotBlank() && com.jdct.reproductor.data.NameClean.artistPieces(theirs).size > com.jdct.reproductor.data.NameClean.artistPieces(mine).size) theirs else mine
                 }
+                // sombra suave detrás del texto (tema oscuro): se lee aunque el fondo sea claro
+                val tSh = if (P.bg.luminance() < 0.5f) androidx.compose.material3.LocalTextStyle.current.copy(shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 2f), 8f)) else androidx.compose.material3.LocalTextStyle.current
                 if (!(showLyr && vm.lyrFull)) Row(Modifier.tourTarget(vm, "ptitle").then(closeDrag), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f)) {
                         val ts = pfxTitleSp(pfx) * (if (s.title.length > 40) 0.86f else 1f)
-                        Text(s.title, color = pfxColor(songTitleColor(d.st, s.id), P.fg), fontWeight = FontWeight.ExtraBold, fontFamily = pfxFont(pfx), fontSize = ts.sp, lineHeight = (ts * 1.2f).sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(s.title, color = pfxColor(songTitleColor(d.st, s.id), P.fg), fontWeight = FontWeight.ExtraBold, fontFamily = pfxFont(pfx), fontSize = ts.sp, lineHeight = (ts * 1.2f).sp, maxLines = 2, overflow = TextOverflow.Ellipsis, style = tSh)
                         // en línea: todos los cantantes (el álbum y el género van en la línea de abajo)
                         val sub = if (online) onArtists else s.artist + if (s.album != s.artist) " · ${s.album}" else ""
-                        Text(sub, color =if (songTitleColor(d.st, s.id) == "auto") P.muted else pfxColor(songTitleColor(d.st, s.id), P.muted).copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sub, color =if (songTitleColor(d.st, s.id) == "auto") P.muted else pfxColor(songTitleColor(d.st, s.id), P.muted).copy(alpha = 0.75f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = tSh)
                     }
                     // «No me gusta» al lado de la estrella: enseña a la radio y a «Para ti» (y pasa a la siguiente)
                     if (edit == null) {
@@ -363,7 +365,7 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                 // en línea: género y álbum (antes decía «En línea · Por internet», repetido)
                 val infoTxt = if (online) listOfNotNull(onInfo?.genre?.takeIf { it.isNotBlank() }, onInfo?.album?.takeIf { it.isNotBlank() && !it.equals(s.title, true) }
                     ?: s.album.takeIf { it.isNotBlank() && it != "En línea" }).joinToString("  ·  ").uppercase() else fileInfo(s)
-                if (showExtra && futur && pfx.info && !(showLyr && vm.lyrFull) && infoTxt.isNotBlank()) Text(infoTxt, color =P.muted, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 4.dp))
+                if (showExtra && futur && pfx.info && !(showLyr && vm.lyrFull) && infoTxt.isNotBlank()) Text(infoTxt, color =P.muted, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, letterSpacing = 0.5.sp, modifier = Modifier.padding(top = 4.dp), style = tSh)
                 // barra de tiempo: color propio y tiempos visibles (se elige tocándola en Personalizar)
                 val barC = if (pfx.barColor == "auto") null else pfxColor(pfx.barColor, c1)
                 if (edit == "portada" || edit == "efectos") Unit
@@ -750,12 +752,13 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
     Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp))) {
         LyricsBackdrop(s, c1, c2)
         val l = lyrics
+        val onC = if (lineColor == P.fg) Color.White else lineColor
         Column(Modifier.fillMaxSize()) {
         if (vm.lyrFull && l != null) LyricsFullHeader(s)
         Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
             l == null -> Column(Modifier.fillMaxSize().clickable { vm.lyrMode = false }, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Sin letra", color = P.muted, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, modifier = Modifier.padding(bottom = 18.dp))
+                Text("Sin letra", color = Color.White.copy(alpha = 0.8f), fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, modifier = Modifier.padding(bottom = 18.dp))
                 // la primera vez: cómo conseguir la letra (y elegir la IA)
                 if ("guide_ia" !in com.jdct.reproductor.data.Store.settings.collectAsState().value.tipsSeen) Text("¿Cómo consigo la letra? Ver la guía", color = P.fg, fontWeight = FontWeight.Bold, fontSize = 13.sp,
                     modifier = Modifier.padding(bottom = 14.dp).clip(RoundedCornerShape(50)).background(P.fg.copy(alpha = 0.12f))
@@ -768,8 +771,9 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
             }
             // normal: tocar vuelve a la portada. Pantalla completa: tocar una línea salta a esa parte.
             // en los dos se puede deslizar; al soltar vuelve sola a la línea que suena
-            l.synced -> SyncedLyricsView(vm, l, kara, lineColor, center, sizes[vm.lyrSize])
-            else -> PlainLyricsView(vm, l, lineColor, center, sizes[vm.lyrSize])
+            // estilo Spotify: lo que suena en blanco (o en el color que se eligió para la letra)
+            l.synced -> SyncedLyricsView(vm, l, kara?.let { if (it == c1 || it == lineColor) onC else it }, onC, center, sizes[vm.lyrSize])
+            else -> PlainLyricsView(vm, l, onC, center, sizes[vm.lyrSize])
         }
         }
         // pantalla completa: el tiempo abajo, fino, para no salir de la letra

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.material.icons.rounded.FormatColorReset
 import androidx.compose.material.icons.rounded.FastForward
@@ -323,9 +324,11 @@ fun rememberPfxColors(s: Song, p: Pfx): Pair<Color, Color> {
     val dyn by produceState<IntArray?>(null, s.id, artVer, p.color) {
         value = if (p.color == "auto") withContext(Dispatchers.IO) { CoverColors.of(ctx, s.id) } else null
     }
-    PFX_COLORS[p.color]?.let { return it }
-    if (p.color.startsWith("#")) hexPair(p.color)?.let { return it }
-    return (dyn?.let { Color(it[0]) } ?: P.rose) to (dyn?.let { Color(it[1]) } ?: P.amber)
+    val pair = PFX_COLORS[p.color] ?: (if (p.color.startsWith("#")) hexPair(p.color) else null)
+        ?: ((dyn?.let { Color(it[0]) } ?: P.rose) to (dyn?.let { Color(it[1]) } ?: P.amber))
+    // tema claro: los colores vivos de la portada (celeste, amarillo…) se pierden sobre el fondo claro; se oscurecen lo justo
+    val bg = P.bg
+    return if (bg.luminance() > 0.5f) readable(pair.first, bg) to readable(pair.second, bg) else pair
 }
 
 /** ¿La forma no tiene entrantes? (solo esas pueden llevar la sombra de Android) */
@@ -777,15 +780,16 @@ fun LiveLyricLine(vm: MainVM, s: Song, color: Color, p: Pfx = Pfx(), kara: Color
         val ll = if (synced) l!!.lines.getOrNull(i) else null
         val line = if (synced) ll?.text?.ifBlank { "♪" } ?: "♪" else null
         val vcol = ll?.voice?.let { VOICE_COLORS[it] }
-        val col0 = readable(vcol ?: color, Color(0xFF0B0A0F))
+        val darkBg = P.bg.luminance() < 0.5f
+        val col0 = readable(vcol ?: color, P.bg)
         val fs = if (line != null) (if (line.length > 48) base * 0.87f else base) else 13f
         val txt = line ?: "♪ Esta canción no tiene letra sincronizada"
-        val ann = if (line != null && p.karaoke && i >= 0) karaText(txt, if (i == idx) karaProgress(l!!.lines, i, pos) else 1f, readable(vcol ?: kara, Color(0xFF0B0A0F)), col0.copy(alpha = 0.5f))
+        val ann = if (line != null && p.karaoke && i >= 0) karaText(txt, if (i == idx) karaProgress(l!!.lines, i, pos) else 1f, readable(vcol ?: kara, P.bg), col0.copy(alpha = 0.5f))
             else androidx.compose.ui.text.AnnotatedString(txt)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
             Text(
                 ann,
-                style = karaStyle(null, if (line != null) col0 else P.muted, if (line != null) FontWeight.Bold else FontWeight.SemiBold, fs.sp, (fs * 1.25f).sp, pfxFont(p), shadow = true),
+                style = karaStyle(null, if (line != null) col0 else P.muted, if (line != null) FontWeight.Bold else FontWeight.SemiBold, fs.sp, (fs * 1.25f).sp, pfxFont(p), shadow = darkBg),
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -858,6 +862,22 @@ fun PfxBackground(vm: MainVM, s: Song, style: String, p: Pfx, fx: FxEngine?, bg:
     }
     if (vivid) Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.30f), 0.45f to Color.Black.copy(alpha = 0.38f), 1f to P.bg.copy(alpha = 0.92f))))
     else Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(P.bg.copy(alpha = 0.35f), P.bg), endY = 1600f)))
+    // portada o foto clara (o muy oscura con el tema claro): se tapa un poco más, según su brillo,
+    // para que el título, los tiempos y los botones se lean con cualquier fondo
+    val showsImg = img != null || (p.bgKind != "gradient" && p.bgKind != "color")
+    if (showsImg) {
+        val lum by produceState<Float?>(null, s.id, img) {
+            value = withContext(Dispatchers.IO) { img?.let { CoverColors.lumOf(it.asAndroidBitmap()) } ?: CoverColors.lum(ctx, s.id) }
+        }
+        val l = lum
+        if (l != null) {
+            val shown = (if (img != null) (if (futur) p.bgAmt / 100f else 0.8f) else amt).coerceIn(0f, 1f)
+            val darkTheme = P.bg.luminance() < 0.5f
+            val need = if (darkTheme) (l - 0.28f) else (0.62f - l)
+            val k = (need * 1.1f * (0.4f + 0.6f * shown)).coerceIn(0f, 0.55f)
+            if (k > 0.02f) Box(Modifier.fillMaxSize().background(if (darkTheme) Color.Black.copy(alpha = k) else P.bg.copy(alpha = k)))
+        }
+    }
     BgDetails(p, c1)
 }
 

@@ -19,6 +19,28 @@ object CoverColors {
         return res
     }
 
+    private val lumCache = LruCache<String, Float>(120)
+
+    /** Brillo medio de la portada (0 = negra, 1 = blanca); null si no tiene portada. */
+    fun lum(ctx: Context, id: Long): Float? {
+        val key = "$id:${Store.artVersion.value}"
+        lumCache.get(key)?.let { return if (it < 0f) null else it }
+        val r = ArtLoader.load(ctx, id, 96)?.let { lumOf(it) }
+        lumCache.put(key, r ?: -1f)
+        return r
+    }
+
+    /** Brillo medio de una imagen (0..1). */
+    fun lumOf(src: Bitmap): Float {
+        val b = Bitmap.createScaledBitmap(src, 16, 16, true)
+        var t = 0f
+        for (y in 0 until 16) for (x in 0 until 16) {
+            val c = b.getPixel(x, y)
+            t += (0.2126f * Color.red(c) + 0.7152f * Color.green(c) + 0.0722f * Color.blue(c)) / 255f
+        }
+        return t / 256f
+    }
+
     fun fromBitmap(src: Bitmap): IntArray? {
         val b = Bitmap.createScaledBitmap(src, 24, 24, true)
         var best = 0
