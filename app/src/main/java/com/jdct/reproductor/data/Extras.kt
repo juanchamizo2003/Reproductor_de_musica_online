@@ -155,6 +155,9 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.24" to listOf(
+            "La línea de la letra debajo del título ya no salta: tiene un alto fijo y cambia con un fundido suave",
+        ),
         "10.23" to listOf(
             "Letra en pantalla completa renovada: en el televisor ocupa toda la pantalla, con la canción arriba y el tiempo abajo",
             "La letra pasa de una línea a otra más rápido y fluido",

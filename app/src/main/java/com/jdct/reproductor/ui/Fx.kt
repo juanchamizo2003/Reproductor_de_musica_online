@@ -768,21 +768,28 @@ fun LiveLyricLine(vm: MainVM, s: Song, color: Color, p: Pfx = Pfx(), kara: Color
     val synced = l != null && l.synced
     val pos = smoothPos(vm, synced && p.karaoke)
     val idx = if (synced) l!!.lines.indexOfLast { it.ms <= pos + 150 } else -1
-    val ll = if (synced) l!!.lines.getOrNull(idx) else null
-    val line = if (synced) ll?.text?.ifBlank { "♪" } ?: "♪" else null
-    val vcol = ll?.voice?.let { VOICE_COLORS[it] }
-    val col0 = readable(vcol ?: color, Color(0xFF0B0A0F))
     val base = pfxLyrSp(p)
-    val fs = if (line != null) (if (line.length > 48) base * 0.87f else base) else 13f
-    val txt = line ?: "♪ Esta canción no tiene letra sincronizada"
-    val ann = if (line != null && p.karaoke && idx >= 0) karaText(txt, karaProgress(l!!.lines, idx, pos), readable(vcol ?: kara, Color(0xFF0B0A0F)), col0.copy(alpha = 0.5f))
-        else androidx.compose.ui.text.AnnotatedString(txt)
-    Text(
-        ann,
-        style = karaStyle(null, if (line != null) col0 else P.muted, if (line != null) FontWeight.Bold else FontWeight.SemiBold, fs.sp, (fs * 1.25f).sp, pfxFont(p), shadow = true),
-        maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(top = 6.dp),
-    )
+    // alto fijo (dos líneas del tamaño normal): antes cambiaba con cada línea y movía la barra y los botones de abajo
+    val boxH = with(androidx.compose.ui.platform.LocalDensity.current) { (base * 1.25f * 2).sp.toDp() } + 2.dp
+    // al cambiar de línea, la nueva entra con un fundido suave (antes saltaba de golpe)
+    androidx.compose.animation.Crossfade(idx, animationSpec = androidx.compose.animation.core.tween(220),
+        modifier = Modifier.padding(top = 6.dp).fillMaxWidth().height(boxH), label = "linea") { i ->
+        val ll = if (synced) l!!.lines.getOrNull(i) else null
+        val line = if (synced) ll?.text?.ifBlank { "♪" } ?: "♪" else null
+        val vcol = ll?.voice?.let { VOICE_COLORS[it] }
+        val col0 = readable(vcol ?: color, Color(0xFF0B0A0F))
+        val fs = if (line != null) (if (line.length > 48) base * 0.87f else base) else 13f
+        val txt = line ?: "♪ Esta canción no tiene letra sincronizada"
+        val ann = if (line != null && p.karaoke && i >= 0) karaText(txt, if (i == idx) karaProgress(l!!.lines, i, pos) else 1f, readable(vcol ?: kara, Color(0xFF0B0A0F)), col0.copy(alpha = 0.5f))
+            else androidx.compose.ui.text.AnnotatedString(txt)
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+            Text(
+                ann,
+                style = karaStyle(null, if (line != null) col0 else P.muted, if (line != null) FontWeight.Bold else FontWeight.SemiBold, fs.sp, (fs * 1.25f).sp, pfxFont(p), shadow = true),
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 fun fileInfo(s: Song): String {
