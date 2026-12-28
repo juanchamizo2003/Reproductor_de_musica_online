@@ -66,7 +66,41 @@ class VideoActivity : ComponentActivity() {
     @Volatile private var ytUrl: String? = null
     /** La lista de videos (los resultados de la búsqueda): [url] conocido o [q] para buscar */
     /** [song]: el enlace de la canción en YouTube Music (solo audio con su portada): plan B si el video tiene restricción */
-    private class QItem(val url: String?, val q: String?, val title: String, val song: String? = null, val id: Long? = null)
+    private class QItem(val url: String?, val q: String?, val title: String, val song: String? = null, val id: Long? = null, val durMs: Long = 0L)
+    /** cuánto se atrasa la letra en este video (la intro del videoclip): automático o el que elegiste */
+    private var lyrShift = 0L
+    private var autoShift = 0L
+    private fun shiftKey() = queue.getOrNull(idx)?.id?.let { "corrimiento_$it" }
+    /** El videoclip suele traer una intro que la canción no tiene: la diferencia de duración (hasta 30 s) atrasa la letra */
+    private fun guessShift() {
+        val item = queue.getOrNull(idx) ?: return
+        val vd = player?.duration ?: return
+        if (vd <= 0) return
+        val d = vd - item.durMs
+        autoShift = if (item.durMs > 30_000 && d in 1_500L..30_000L) d else 0L
+        val k = shiftKey()
+        lyrShift = if (k != null && prefs.contains(k)) prefs.getLong(k, 0L) else autoShift
+        android.util.Log.i("JdctVideo", "letra: video=${vd} cancion=${item.durMs} corrimiento=${lyrShift}")
+    }
+    private fun lyrMenu() {
+        val opts = arrayOf(
+            if (lyrOn) "Quitar la letra" else "Mostrar la letra",
+            "La letra va antes que la voz: atrasarla 1 s",
+            "La letra va después de la voz: adelantarla 1 s",
+            "Volver al ajuste automático",
+        )
+        val now = if (lyrShift == 0L) "sin corrimiento" else "corrida ${"%.1f".format(lyrShift / 1000.0)} s"
+        AlertDialog.Builder(this).setTitle("Letra en el video ($now)").setItems(opts) { _, w ->
+            val k = shiftKey()
+            when (w) {
+                0 -> { lyrOn = !lyrOn; lyrChip.text = if (lyrOn) "Letra: sí" else "Letra: no" }
+                1, 2 -> { lyrShift += if (w == 1) 1000 else -1000; k?.let { prefs.edit().putLong(it, lyrShift).apply() }
+                    updateOverlay(); lyrView.post { lyrMenu() } }
+                3 -> { k?.let { prefs.edit().remove(it).apply() }; lyrShift = autoShift }
+            }
+            updateOverlay()
+        }.show()
+    }
     /** letra sobre el video (la de la canción en la app, con karaoke) y la barra fina de tiempo */
     private lateinit var lyrView: TextView
     private lateinit var lyrChip: TextView
@@ -93,7 +127,7 @@ class VideoActivity : ComponentActivity() {
         val l = lyr
         // (sin video cargado, p. ej. si YouTube lo bloqueó, tampoco se muestra)
         if (l == null || !lyrOn || loading.visibility == View.VISIBLE || c.playbackState == Player.STATE_IDLE || c.mediaItemCount == 0) { lyrView.visibility = View.GONE; return }
-        val pos = c.currentPosition
+        val pos = c.currentPosition - lyrShift
         val i = l.lines.indexOfLast { it.ms <= pos + 150 }
         val cur = l.lines.getOrNull(i)?.text?.trim().orEmpty()
         val nxt = l.lines.getOrNull(i + 1)?.text?.trim().orEmpty()
@@ -176,12 +210,12 @@ class VideoActivity : ComponentActivity() {
         queue = when {
             !qs.isNullOrEmpty() -> {
                 val ts = intent.getStringArrayListExtra("titles"); val ss = intent.getStringArrayListExtra("songs")
-                val ids = intent.getLongArrayExtra("ids")
-                qs.mapIndexed { i, q -> QItem(null, q, ts?.getOrNull(i) ?: q, ss?.getOrNull(i)?.ifBlank { null }, ids?.getOrNull(i)) }
+                val ids = intent.getLongArrayExtra("ids"); val ds = intent.getLongArrayExtra("durs")
+                qs.mapIndexed { i, q -> QItem(null, q, ts?.getOrNull(i) ?: q, ss?.getOrNull(i)?.ifBlank { null }, ids?.getOrNull(i), ds?.getOrNull(i) ?: 0L) }
             }
             intent?.getStringExtra("yt") != null || intent?.getStringExtra("ytq") != null ->
                 listOf(QItem(intent.getStringExtra("yt"), intent.getStringExtra("ytq"), intent.getStringExtra("title").orEmpty(), intent.getStringExtra("song"),
-                    intent.getLongExtra("id", -1L).takeIf { it != -1L }))
+                    intent.getLongExtra("id", -1L).takeIf { it != -1L }, intent.getLongExtra("dur", 0L)))
             else -> emptyList()
         }
         val yt = if (queue.isNotEmpty()) "" else null   // no nulo = en línea
@@ -226,7 +260,7 @@ class VideoActivity : ComponentActivity() {
                 if (yt == null || (!decoder && queue.size <= 1)) finish()
             }
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) { loading.visibility = View.GONE; retries = 0; renews = 0 }
+                if (state == Player.STATE_READY) { loading.visibility = View.GONE; retries = 0; renews = 0; guessShift() }
                 // terminó: sigue el próximo de la lista
                 if (state == Player.STATE_ENDED && idx < queue.size - 1) load(idx + 1)
             }
@@ -284,9 +318,7 @@ class VideoActivity : ComponentActivity() {
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         qualityBtn = chip("Calidad", true) { pickQuality() }
         // letra sobre el video: se prende y se apaga (se recuerda)
-        lyrChip = chip(if (lyrOn) "Letra: sí" else "Letra: no", true) {
-            lyrOn = !lyrOn; lyrChip.text = if (lyrOn) "Letra: sí" else "Letra: no"; updateOverlay()
-        }.apply { visibility = View.GONE }
+        lyrChip = chip(if (lyrOn) "Letra: sí" else "Letra: no", true) { lyrMenu() }.apply { visibility = View.GONE }
         if (yt != null) {
             bar.addView(lyrChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
             bar.addView(qualityBtn)
@@ -378,6 +410,7 @@ class VideoActivity : ComponentActivity() {
         titleView.text = item.title + if (queue.size > 1) "  ·  ${i + 1} de ${queue.size}" else ""
         // la letra de esta canción (solo la que tiene tiempos), si la app la tiene guardada
         lyr = item.id?.let { runCatching { com.jdct.reproductor.data.LyricsRepo.load(it) }.getOrNull() }?.takeIf { it.synced && it.lines.isNotEmpty() }
+        lyrShift = 0L; autoShift = 0L
         lyrChip.visibility = if (lyr != null) View.VISIBLE else View.GONE
         notice.visibility = View.GONE
         qualityBtn.text = "Calidad"

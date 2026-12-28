@@ -155,6 +155,10 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.31" to listOf(
+            "Videos: la letra ya no va adelantada en los videoclips con intro (se ajusta sola)",
+            "Videos: el botón «Letra» permite atrasarla o adelantarla de a 1 segundo (se recuerda en cada canción)",
+        ),
         "10.30" to listOf(
             "Televisor: la letra en pantalla completa ahora se ve como en Spotify (portada y título a la izquierda, letra a la derecha), con karaoke",
             "Videos: la letra de la canción sale encima del video con karaoke (botón «Letra» arriba para quitarla)",
