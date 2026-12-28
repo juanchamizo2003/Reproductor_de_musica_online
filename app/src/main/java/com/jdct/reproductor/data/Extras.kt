@@ -155,6 +155,12 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.28" to listOf(
+            "Televisor: la letra en pantalla completa ocupa toda la pantalla, y el paso de una línea a otra es más fluido",
+            "Televisor: la línea de la letra debajo del título sale más grande",
+            "Celular: la letra en pantalla completa ya no repite la barra de tiempo (queda solo la de abajo)",
+            "Con el tema claro, el artista y los tiempos se leen mejor sobre cualquier portada",
+        ),
         "10.27" to listOf(
             "Letra con un estilo nuevo, como en Spotify: fondo de un color de la portada, lo que suena en blanco y lo que viene en oscuro",
             "La letra sale más grande y ya no se agranda ni se desenfoca línea por línea",

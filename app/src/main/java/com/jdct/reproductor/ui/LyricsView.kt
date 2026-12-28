@@ -69,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
@@ -120,7 +121,18 @@ fun LyricsBackdrop(s: Song, c1: Color, c2: Color) {
     LaunchedEffect(base) { kotlinx.coroutines.withContext(ForcedMotion) { anim.animateTo(base, tween(600)) } }
     Box(Modifier.fillMaxSize().drawBehind {
         drawRect(anim.value)
-        drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.22f)))
+    })
+}
+
+/** Color de fondo de la letra (para el degradado de los bordes en el televisor). */
+val LocalLyrBg = androidx.compose.runtime.compositionLocalOf { Color.Black }
+
+/** Bordes que se desvanecen pintando el color del fondo encima: mucho más liviano que [fadeEdges] (en el TV box esa capa trababa el movimiento). */
+@Composable
+fun BoxScope.EdgeShade(top: Float = 0.16f, bottom: Float = 0.2f) {
+    val c = LocalLyrBg.current
+    Box(Modifier.matchParentSize().drawBehind {
+        drawRect(Brush.verticalGradient(0f to c, top to c.copy(alpha = 0f), 1f - bottom to c.copy(alpha = 0f), 1f to c))
     })
 }
 
@@ -228,7 +240,7 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
             }
         }
         .focusable()
-        .then(if (focused) Modifier.border(2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(20.dp)) else Modifier)
+        .then(if (focused && !vm.lyrFull) Modifier.border(2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(20.dp)) else Modifier)
     BoxWithConstraints(Modifier.fillMaxSize().then(keys)) {
         val half = maxHeight / 2
         // la línea que suena (o la elegida con el control) queda en el centro, con un deslizamiento suave
@@ -252,7 +264,7 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
             else runCatching { kotlinx.coroutines.withContext(ForcedMotion) { st.animateScrollBy(d, tween(420, easing = FastOutSlowInEasing)) } }
         }
         LazyColumn(state = st,
-            modifier = Modifier.fillMaxSize().fadeEdges(0.16f, 0.2f)
+            modifier = Modifier.fillMaxSize().then(if (tv) Modifier else Modifier.fadeEdges(0.16f, 0.2f))
                 .then(if (tv) Modifier else Modifier.clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false }),
             userScrollEnabled = !tv,
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = half)) {
@@ -265,6 +277,7 @@ fun SyncedLyricsView(vm: MainVM, l: Lyrics, kara: Color?, lineColor: Color, cent
                     fs, center, duet, stanza, picked = i == cursor)
             }
         }
+        if (tv) EdgeShade(0.16f, 0.2f)
         if (!follow && !tv) BackToNow(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) { follow = true }
         // televisor: cómo se usa con el control
         // la ayuda del control sale solo un momento al llegar a la letra (antes se quedaba fija)
@@ -391,7 +404,7 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
             }
         }
         .focusable()
-        .then(if (focused) Modifier.border(2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(20.dp)) else Modifier)
+        .then(if (focused && !vm.lyrFull) Modifier.border(2.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(20.dp)) else Modifier)
     // estrofa que va sonando, calculada por el largo de cada una (la letra suele empezar tras la intro y acabar antes)
     val cum = remember(paras) {
         val w = paras.map { it.length.coerceAtLeast(20).toFloat() }
@@ -420,7 +433,7 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
             val target = (padTop + y + h / 2 - hPx / 2).coerceIn(0, sc.maxValue)
             if (kotlin.math.abs(target - sc.value) > 4) runCatching { kotlinx.coroutines.withContext(ForcedMotion) { sc.animateScrollTo(target, tween(500, easing = androidx.compose.animation.core.FastOutSlowInEasing)) } }
         }
-        Column(Modifier.fillMaxSize().fadeEdges(0.14f, 0.2f)
+        Column(Modifier.fillMaxSize().then(if (tv) Modifier else Modifier.fadeEdges(0.14f, 0.2f))
             .then(if (tv) Modifier else Modifier.clickable { if (vm.lyrFull) vm.lyrFull = false else vm.lyrMode = false })
             .verticalScroll(sc).padding(horizontal = 22.dp)
             .padding(top = with(androidx.compose.ui.platform.LocalDensity.current) { padTop.toDp() }, bottom = with(androidx.compose.ui.platform.LocalDensity.current) { (hPx / 2).toDp() }),
@@ -444,6 +457,7 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
                 }
             }
         }
+        if (tv) EdgeShade(0.14f, 0.2f)
         // aviso: esta letra no tiene tiempos (en el celular, tocarlo la sincroniza con IA)
         val id = vm.curId
         if (!tv) Text("Letra sin tiempos · Sincronizar con IA",

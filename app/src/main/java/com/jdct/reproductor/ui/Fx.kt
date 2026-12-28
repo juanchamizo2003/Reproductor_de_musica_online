@@ -228,7 +228,7 @@ fun pfxFont(p: Pfx): androidx.compose.ui.text.font.FontFamily = when (p.font) {
     else -> androidx.compose.ui.text.font.FontFamily.Default
 }
 fun pfxTitleSp(p: Pfx) = when (p.titleSize) { "s" -> 18f; "l" -> 27f; else -> 22f }
-fun pfxLyrSp(p: Pfx) = when (p.lyrSz) { "s" -> 13f; "l" -> 18f; else -> 15.5f }
+fun pfxLyrSp(p: Pfx) = (when (p.lyrSz) { "s" -> 13f; "l" -> 18f; else -> 15.5f }) * (if (com.jdct.reproductor.Tv.isOn) 1.45f else 1f)   // en el televisor se lee de lejos
 
 /** Estilo de texto con pincel (karaoke) o con color normal. */
 fun karaStyle(brush: Brush?, color: Color, weight: FontWeight, size: androidx.compose.ui.unit.TextUnit,
@@ -874,7 +874,8 @@ fun PfxBackground(vm: MainVM, s: Song, style: String, p: Pfx, fx: FxEngine?, bg:
             val shown = (if (img != null) (if (futur) p.bgAmt / 100f else 0.8f) else amt).coerceIn(0f, 1f)
             val darkTheme = P.bg.luminance() < 0.5f
             val need = if (darkTheme) (l - 0.28f) else (0.62f - l)
-            val k = (need * 1.1f * (0.4f + 0.6f * shown)).coerceIn(0f, 0.55f)
+            // siempre un mínimo (la parte detrás del texto puede ser más clara u oscura que el promedio de la portada)
+            val k = (need * 1.1f * (0.4f + 0.6f * shown)).coerceIn(if (darkTheme) 0.12f else 0.4f, 0.6f)
             if (k > 0.02f) Box(Modifier.fillMaxSize().background(if (darkTheme) Color.Black.copy(alpha = k) else P.bg.copy(alpha = k)))
         }
     }

@@ -176,7 +176,10 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
     val c2 = if (futur) cols.second else P.amber
     // en Personalizar, si la música está en pausa, los efectos se mueven con un ritmo de muestra (sin sonido)
     val demoBeat = edit != null && !vm.isPlaying
-    val fx = rememberFx(active = futur && pfx.animated(), playing = vm.isPlaying || demoBeat, sim = demoBeat, p = pfx)
+    // (los efectos se detienen mientras la letra tapa toda la pantalla ancha)
+    val confFx = androidx.compose.ui.platform.LocalConfiguration.current
+    val fxHidden = edit == null && showLyr && vm.lyrFull && confFx.screenWidthDp > confFx.screenHeightDp * 1.25f
+    val fx = rememberFx(active = futur && pfx.animated() && !fxHidden, playing = vm.isPlaying || demoBeat, sim = demoBeat, p = pfx)
     val bgfx = remember { BgFx() }
     val shape = coverShape(pfx)
     var hostPos by remember { mutableStateOf(Offset.Zero) }
@@ -236,6 +239,8 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                 vm.qPanel = k; qScope.launch { qH.animateTo(qTarget(k, halfH, fullH), QSPRING) } }
         }
     }
+    // letra en pantalla completa con la pantalla ancha (televisor): ocupa toda la pantalla, sin la barra de arriba
+    val landFull = edit == null && showLyr && vm.lyrFull && conf.screenWidthDp > conf.screenHeightDp * 1.25f
     Box(Modifier.fillMaxSize().graphicsLayer {
         translationY = dragY.value
         val k = (dragY.value / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -243,9 +248,10 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
         this.shape = RoundedCornerShape((k * 120).dp); clip = k > 0f
     }.background(P.bg).clickable(enabled = false) {}) {
         // Fondo: portada, degradado, color o foto propia (también una foto solo para esta canción)
-        PfxBackground(vm, s, style, pfx, fx, bgfx, c1, c2, blurDp = pfx.blur.toFloat())
+        // (con la letra tapando toda la pantalla no se dibuja: en el TV box le quitaba fluidez a la letra)
+        if (!landFull) PfxBackground(vm, s, style, pfx, fx, bgfx, c1, c2, blurDp = pfx.blur.toFloat())
         // Anillos, barras alrededor de la portada y chispas (detrás de la portada y los controles)
-        if (futur && pfx.animated()) Canvas(Modifier.fillMaxSize().onGloballyPositioned { hostPos = it.positionInRoot() }) {
+        if (futur && pfx.animated() && !landFull) Canvas(Modifier.fillMaxSize().onGloballyPositioned { hostPos = it.positionInRoot() }) {
             fx.tick
             val r = coverRect
             drawFxLayer(fx, pfx, c1, c2, if (r != null && !showLyr) r.center - hostPos else null, r?.width ?: 0f, 22.dp.toPx())
@@ -253,7 +259,7 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             // en Personalizar arriba va la barra flotante del editor
             if (edit != null) Box(Modifier.height(56.dp))
-            else Row(Modifier.fillMaxWidth().then(closeDrag).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            else if (!landFull) Row(Modifier.fillMaxWidth().then(closeDrag).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 // bajar el reproductor: un botón redondo bien visible
                 Box(Modifier.tourTarget(vm, "playerclose").size(44.dp).clip(CircleShape).background(P.fg.copy(alpha = 0.14f))
                     .border(1.dp, P.fg.copy(alpha = 0.18f), CircleShape).bounceClick(true) { vm.closePlayer() }, contentAlignment = Alignment.Center) {
@@ -305,7 +311,7 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                     ) {
                         // portada y letra con un fundido suave
                         androidx.compose.animation.Crossfade(showLyr, animationSpec = androidx.compose.animation.core.tween(260), label = "letra") { sl ->
-                        if (sl) LyricsBox(vm, s, if (pfx.karaoke) pfxColor(songKaraColor(d.st, s.id), pfxColor(songLyrColor(d.st, s.id), c1)) else null, pfxColor(songLyrColor(d.st, s.id), P.fg), c1, c2, pfx.lyrAlign)
+                        if (sl) LyricsBox(vm, s, if (pfx.karaoke) pfxColor(songKaraColor(d.st, s.id), pfxColor(songLyrColor(d.st, s.id), c1)) else null, pfxColor(songLyrColor(d.st, s.id), P.fg), c1, c2, pfx.lyrAlign, wideFull = wide && vm.lyrFull)
                         else GestureCover(
                             vm, s, shape = shape,
                             spin = if (futur && pfx.shape == "vinyl") fx else null,
@@ -453,7 +459,7 @@ fun PlayerScreen(vm: MainVM, d: Data, edit: String? = null) {
                 else Box(Modifier.height(6.dp))
             }
             // pantalla ancha con la letra en pantalla completa: la letra ocupa todo (la canción y el tiempo van dentro)
-            if (wide && showLyr && vm.lyrFull) Box(Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 14.dp)) { coverPart(Modifier.fillMaxSize()) }
+            if (wide && showLyr && vm.lyrFull) Box(Modifier.fillMaxSize()) { coverPart(Modifier.fillMaxSize()) }
             else if (wide) Row(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 // con la letra abierta, la letra ocupa más ancho (y casi todo en pantalla completa)
                 val lw = if (showLyr) (if (vm.lyrFull) 0.66f else 0.54f) else 0.42f
@@ -739,20 +745,21 @@ private fun PChip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: S
 }
 
 @Composable
-private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color? = null, lineColor: Color = P.fg, c1: Color = P.rose, c2: Color = P.amber, align: String = "auto") {
+private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color? = null, lineColor: Color = P.fg, c1: Color = P.rose, c2: Color = P.amber, align: String = "auto", wideFull: Boolean = false) {
     val id = s.id
     val ver by LyricsRepo.version.collectAsState()
     val lyrics by produceState<com.jdct.reproductor.data.Lyrics?>(null, id, ver) { value = withContext(Dispatchers.IO) { LyricsRepo.load(id) } }
     // en el televisor se lee de lejos: la letra va más grande
     // (en pantalla completa, un poco más grande todavía)
-    val sizes = (if (com.jdct.reproductor.Tv.isOn) LYR_SIZES.map { it * 1.25f } else LYR_SIZES).map { if (vm.lyrFull) it * 1.15f else it }
+    val sizes = (if (com.jdct.reproductor.Tv.isOn) LYR_SIZES.map { it * 1.25f } else LYR_SIZES).map { if (vm.lyrFull) it * (if (com.jdct.reproductor.Tv.isOn) 1.3f else 1.15f) else it }
     // centrada o a la izquierda (en el televisor, centrada si no se eligió)
     val center = align == "center" || (align == "auto" && com.jdct.reproductor.Tv.isOn)
     // fondo: la portada desenfocada y oscurecida, así se lee aunque la portada o el fondo sean claros
-    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp))) {
+    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(if (wideFull) 0.dp else 22.dp))) {
         LyricsBackdrop(s, c1, c2)
         val l = lyrics
         val onC = if (lineColor == P.fg) Color.White else lineColor
+        androidx.compose.runtime.CompositionLocalProvider(LocalLyrBg provides LyrCol.bg(c1)) {
         Column(Modifier.fillMaxSize()) {
         if (vm.lyrFull && l != null) LyricsFullHeader(s)
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -777,7 +784,8 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
         }
         }
         // pantalla completa: el tiempo abajo, fino, para no salir de la letra
-        if (vm.lyrFull && l != null) LyricsFullProgress(vm)
+        if (wideFull && l != null) LyricsFullProgress(vm)
+        }
         }
         // la IA trabajando: progreso y botón para detener
         vm.aiBusy?.let { msg ->
