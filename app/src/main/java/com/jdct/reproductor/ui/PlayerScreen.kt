@@ -756,18 +756,18 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
     val center = align == "center" || (align == "auto" && com.jdct.reproductor.Tv.isOn)
     // fondo: la portada desenfocada y oscurecida, así se lee aunque la portada o el fondo sean claros
     Box(Modifier.fillMaxSize().clip(RoundedCornerShape(if (wideFull) 0.dp else 22.dp))) {
-        LyricsBackdrop(s, c1, c2)
         val l = lyrics
-        val onC = if (lineColor == P.fg) Color.White else lineColor
-        androidx.compose.runtime.CompositionLocalProvider(LocalLyrBg provides LyrCol.bg(c1)) {
-        // televisor (pantalla ancha) en pantalla completa: a la izquierda la portada grande con el título y el tiempo,
-        // a la derecha la letra grande alineada a la izquierda
+        // televisor (pantalla ancha) en pantalla completa, como Spotify: fondo muy oscuro del color de la portada,
+        // a la izquierda la portada grande con el título; a la derecha una columna de letra (lo que suena en blanco, lo demás en un tono claro)
         val side = wideFull && l != null
+        LyricsBackdrop(s, c1, c2, deep = side)
+        val onC = if (side || lineColor == P.fg) Color.White else lineColor
+        androidx.compose.runtime.CompositionLocalProvider(LocalLyrBg provides (if (side) LyrCol.deep(c1) else LyrCol.bg(c1)), LocalLyrDim provides (if (side) LyrCol.tint(c1) else null)) {
         Row(Modifier.fillMaxSize()) {
-        if (side) LyricsSidePanel(vm, s, Modifier.weight(0.36f).fillMaxHeight())
-        Column(Modifier.weight(if (side) 0.64f else 1f).fillMaxHeight()) {
+        if (side) LyricsSidePanel(vm, s, Modifier.weight(0.42f).fillMaxHeight())
+        Column(Modifier.weight(if (side) 0.58f else 1f).fillMaxHeight()) {
         if (vm.lyrFull && l != null && !side) LyricsFullHeader(s)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().then(if (side) Modifier.padding(top = 24.dp, bottom = 84.dp, end = 48.dp).widthIn(max = 540.dp) else Modifier)) {
         when {
             l == null -> Column(Modifier.fillMaxSize().clickable { vm.lyrMode = false }, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Sin letra", color = Color.White.copy(alpha = 0.8f), fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, modifier = Modifier.padding(bottom = 18.dp))
@@ -784,8 +784,8 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
             // normal: tocar vuelve a la portada. Pantalla completa: tocar una línea salta a esa parte.
             // en los dos se puede deslizar; al soltar vuelve sola a la línea que suena
             // estilo Spotify: lo que suena en blanco (o en el color que se eligió para la letra)
-            l.synced -> SyncedLyricsView(vm, l, kara?.let { if (it == c1 || it == lineColor) onC else it }, onC, center && !side, sizes[vm.lyrSize])
-            else -> PlainLyricsView(vm, l, onC, center && !side, sizes[vm.lyrSize])
+            l.synced -> SyncedLyricsView(vm, l, if (side) (if (kara != null) onC else null) else kara?.let { if (it == c1 || it == lineColor) onC else it }, onC, center && !side, if (side) LYR_SIZES[vm.lyrSize] * 1.2f else sizes[vm.lyrSize])
+            else -> PlainLyricsView(vm, l, onC, center && !side, if (side) LYR_SIZES[vm.lyrSize] * 1.2f else sizes[vm.lyrSize])
         }
         }
         }
@@ -832,7 +832,8 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
                 add(Triple(Icons.Rounded.Edit, "Editar letra") { vm.openLyrEditor(id, "text") })
             }
             Box(Modifier.align(Alignment.BottomEnd).padding(10.dp).tourTarget(vm, "lyrmenu")) {
-                SmallRound(Icons.Rounded.MoreVert, "Opciones de la letra") { vm.lyrMenu = true }
+                // (en el televisor a pantalla completa no se muestra, como en Spotify: ▼ abre las opciones igual)
+                if (!(wideFull && com.jdct.reproductor.Tv.isOn)) SmallRound(Icons.Rounded.MoreVert, "Opciones de la letra") { vm.lyrMenu = true }
                 if (!com.jdct.reproductor.Tv.isOn) DropdownMenu(vm.lyrMenu, { vm.lyrMenu = false }, containerColor = P.surface2) {
                     opts.forEach { (icon, t, on) ->
                         DropdownMenuItem(text = { Text(t, color = P.fg, fontWeight = FontWeight.SemiBold) }, leadingIcon = { Icon(icon, null, tint = P.fg) }, onClick = { vm.lyrMenu = false; on() })

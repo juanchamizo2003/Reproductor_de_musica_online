@@ -1001,8 +1001,26 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         }, ContextCompat.getMainExecutor(ctx))
     }
 
+    /** Reinicia la app (solo si está a la vista y no se reinició en el último minuto). */
+    private fun restartOnce(): Boolean {
+        val sp = ctx.getSharedPreferences("arranque", android.content.Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (now - sp.getLong("reinicio", 0L) < 60_000) return false
+        val st = android.app.ActivityManager.RunningAppProcessInfo().also { android.app.ActivityManager.getMyMemoryState(it) }
+        if (st.importance > android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return false
+        val pm = ctx.packageManager
+        val i = (pm.getLaunchIntentForPackage(ctx.packageName) ?: pm.getLeanbackLaunchIntentForPackage(ctx.packageName)) ?: return false
+        sp.edit().putLong("reinicio", now).commit()
+        ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        android.os.Process.killProcess(android.os.Process.myPid())
+        return true
+    }
+
     private fun retryConnect() {
         if (vmCleared) return
+        // abierta justo mientras Android terminaba de actualizarla, la app queda con datos de la instalación vieja
+        // y nunca logra conectarse con el reproductor (decía «Toca para empezar»): se reinicia sola, una vez
+        if (connectTries >= 3 && restartOnce()) return
         val wait = minOf(500L shl minOf(connectTries, 4), 5000L)
         connectTries++
         android.util.Log.w("JdctVM", "sin conexión con el reproductor; reintento en $wait ms")

@@ -294,7 +294,8 @@ private fun SongMenu(vm: MainVM, d: Data, id: Long, fromPlayer: Boolean) {
                     .putStringArrayListExtra("titles", ArrayList(qIds.map { (_, x) -> x.title }))
                     .putStringArrayListExtra("songs", ArrayList(qIds.map { (qid, _) -> urlOf(qid).orEmpty() }))
                     .putExtra("index", qIds.indexOfFirst { it.first == id }.coerceAtLeast(0))
-            } else i.putExtra("ytq", q).apply { urlOf(id)?.let { putExtra("song", it) } }
+                    .putExtra("ids", qIds.map { it.first }.toLongArray())
+            } else i.putExtra("ytq", q).putExtra("id", id).apply { urlOf(id)?.let { putExtra("song", it) } }
             ctx.startActivity(i)
         }
     }

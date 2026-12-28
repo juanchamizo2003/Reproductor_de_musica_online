@@ -66,7 +66,61 @@ class VideoActivity : ComponentActivity() {
     @Volatile private var ytUrl: String? = null
     /** La lista de videos (los resultados de la búsqueda): [url] conocido o [q] para buscar */
     /** [song]: el enlace de la canción en YouTube Music (solo audio con su portada): plan B si el video tiene restricción */
-    private class QItem(val url: String?, val q: String?, val title: String, val song: String? = null)
+    private class QItem(val url: String?, val q: String?, val title: String, val song: String? = null, val id: Long? = null)
+    /** letra sobre el video (la de la canción en la app, con karaoke) y la barra fina de tiempo */
+    private lateinit var lyrView: TextView
+    private lateinit var lyrChip: TextView
+    private lateinit var thinBar: View
+    private var lyr: com.jdct.reproductor.data.Lyrics? = null
+    private val prefs by lazy { getSharedPreferences("video", MODE_PRIVATE) }
+    private var lyrOn: Boolean
+        get() = prefs.getBoolean("letra", true)
+        set(v) { prefs.edit().putBoolean("letra", v).apply() }
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() { updateOverlay(); ticker.postDelayed(this, 80) }
+    }
+
+    /** Pinta la línea que se canta (lo ya cantado en blanco, lo que falta tenue) y la siguiente más pequeña */
+    private fun updateOverlay() {
+        if (!::lyrView.isInitialized || !::thinBar.isInitialized || !::loading.isInitialized) return
+        val c = ctl ?: return
+        val dur = c.duration
+        val shown = ::view.isInitialized && view.isControllerFullyVisible
+        // barra fina: solo con los controles escondidos (con ellos ya está la barra grande)
+        if (dur > 0 && !shown) { thinBar.visibility = View.VISIBLE; thinBar.scaleX = (c.currentPosition.toFloat() / dur).coerceIn(0f, 1f) }
+        else thinBar.visibility = View.GONE
+        val l = lyr
+        // (sin video cargado, p. ej. si YouTube lo bloqueó, tampoco se muestra)
+        if (l == null || !lyrOn || loading.visibility == View.VISIBLE || c.playbackState == Player.STATE_IDLE || c.mediaItemCount == 0) { lyrView.visibility = View.GONE; return }
+        val pos = c.currentPosition
+        val i = l.lines.indexOfLast { it.ms <= pos + 150 }
+        val cur = l.lines.getOrNull(i)?.text?.trim().orEmpty()
+        val nxt = l.lines.getOrNull(i + 1)?.text?.trim().orEmpty()
+        if (cur.isEmpty() && nxt.isEmpty()) { lyrView.visibility = View.GONE; return }
+        val f = com.jdct.reproductor.ui.karaProgress(l.lines, i, pos)
+        val sb = android.text.SpannableStringBuilder()
+        if (cur.isNotEmpty()) {
+            val k = (cur.length * f).toInt().coerceIn(0, cur.length)
+            sb.append(cur)
+            sb.setSpan(android.text.style.ForegroundColorSpan(Color.WHITE), 0, k, 0)
+            sb.setSpan(android.text.style.ForegroundColorSpan(0x99FFFFFF.toInt()), k, cur.length, 0)
+        }
+        if (nxt.isNotEmpty()) {
+            if (sb.isNotEmpty()) sb.append("\n")
+            val a = sb.length
+            sb.append(nxt)
+            sb.setSpan(android.text.style.ForegroundColorSpan(0x77FFFFFF), a, sb.length, 0)
+            sb.setSpan(android.text.style.RelativeSizeSpan(0.78f), a, sb.length, 0)
+        }
+        lyrView.text = sb
+        lyrView.visibility = View.VISIBLE
+        // con los controles a la vista sube un poco para no taparlos
+        (lyrView.layoutParams as FrameLayout.LayoutParams).let { lp ->
+            val want = dp(if (shown) 120 else 36)
+            if (lp.bottomMargin != want) { lp.bottomMargin = want; lyrView.layoutParams = lp }
+        }
+    }
     /** aviso sobre el video (p. ej. «tiene restricción de edad: se escucha con su portada») */
     private lateinit var notice: TextView
     /** aviso a mostrar con este video (nulo = ninguno) */
@@ -122,10 +176,12 @@ class VideoActivity : ComponentActivity() {
         queue = when {
             !qs.isNullOrEmpty() -> {
                 val ts = intent.getStringArrayListExtra("titles"); val ss = intent.getStringArrayListExtra("songs")
-                qs.mapIndexed { i, q -> QItem(null, q, ts?.getOrNull(i) ?: q, ss?.getOrNull(i)?.ifBlank { null }) }
+                val ids = intent.getLongArrayExtra("ids")
+                qs.mapIndexed { i, q -> QItem(null, q, ts?.getOrNull(i) ?: q, ss?.getOrNull(i)?.ifBlank { null }, ids?.getOrNull(i)) }
             }
             intent?.getStringExtra("yt") != null || intent?.getStringExtra("ytq") != null ->
-                listOf(QItem(intent.getStringExtra("yt"), intent.getStringExtra("ytq"), intent.getStringExtra("title").orEmpty(), intent.getStringExtra("song")))
+                listOf(QItem(intent.getStringExtra("yt"), intent.getStringExtra("ytq"), intent.getStringExtra("title").orEmpty(), intent.getStringExtra("song"),
+                    intent.getLongExtra("id", -1L).takeIf { it != -1L }))
             else -> emptyList()
         }
         val yt = if (queue.isNotEmpty()) "" else null   // no nulo = en línea
@@ -227,7 +283,12 @@ class VideoActivity : ComponentActivity() {
             setPadding(dp(8), 0, dp(8), 0)
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         qualityBtn = chip("Calidad", true) { pickQuality() }
+        // letra sobre el video: se prende y se apaga (se recuerda)
+        lyrChip = chip(if (lyrOn) "Letra: sí" else "Letra: no", true) {
+            lyrOn = !lyrOn; lyrChip.text = if (lyrOn) "Letra: sí" else "Letra: no"; updateOverlay()
+        }.apply { visibility = View.GONE }
         if (yt != null) {
+            bar.addView(lyrChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
             bar.addView(qualityBtn)
             bar.addView(chip("Descargar", true) {
                 val u = ytUrl ?: return@chip
@@ -249,6 +310,21 @@ class VideoActivity : ComponentActivity() {
         }
         root.addView(notice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.TOP)
             .apply { topMargin = dp(96); leftMargin = dp(24); rightMargin = dp(24) })
+        // letra: abajo, centrada, sobre un fondo oscuro suave
+        lyrView = TextView(this).apply {
+            textSize = if (Tv.on(this@VideoActivity)) 26f else 20f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER; setLineSpacing(0f, 1.1f)
+            setShadowLayer(dp(4).toFloat(), 0f, dp(1).toFloat(), 0xCC000000.toInt())
+            setPadding(dp(18), dp(8), dp(18), dp(10))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(0x73000000) }
+            visibility = View.GONE
+        }
+        root.addView(lyrView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM)
+            .apply { bottomMargin = dp(36); leftMargin = dp(32); rightMargin = dp(32) })
+        // barra fina de tiempo, siempre a la vista abajo cuando los controles se esconden
+        thinBar = View(this).apply { setBackgroundColor(0xE6FFFFFF.toInt()); pivotX = 0f; visibility = View.GONE }
+        root.addView(thinBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.BOTTOM))
         // la barra de arriba aparece y se esconde junto con los controles
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> bar.visibility = v })
         setContentView(root)
@@ -300,6 +376,9 @@ class VideoActivity : ComponentActivity() {
         p.stop(); p.clearMediaItems()
         opts = emptyList(); info = null; cur = null; ytUrl = item.url
         titleView.text = item.title + if (queue.size > 1) "  ·  ${i + 1} de ${queue.size}" else ""
+        // la letra de esta canción (solo la que tiene tiempos), si la app la tiene guardada
+        lyr = item.id?.let { runCatching { com.jdct.reproductor.data.LyricsRepo.load(it) }.getOrNull() }?.takeIf { it.synced && it.lines.isNotEmpty() }
+        lyrChip.visibility = if (lyr != null) View.VISIBLE else View.GONE
         notice.visibility = View.GONE
         qualityBtn.text = "Calidad"
         loading.visibility = View.VISIBLE
@@ -481,7 +560,8 @@ class VideoActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    override fun onStop() { super.onStop(); player?.pause() }
+    override fun onStart() { super.onStart(); ticker.removeCallbacks(tick); ticker.post(tick) }
+    override fun onStop() { super.onStop(); ticker.removeCallbacks(tick); player?.pause() }
 
     override fun onDestroy() { player?.release(); player = null; super.onDestroy() }
 }

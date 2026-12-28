@@ -155,6 +155,12 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.30" to listOf(
+            "Televisor: la letra en pantalla completa ahora se ve como en Spotify (portada y título a la izquierda, letra a la derecha), con karaoke",
+            "Videos: la letra de la canción sale encima del video con karaoke (botón «Letra» arriba para quitarla)",
+            "Videos: una barra fina abajo muestra siempre cuánto va del video",
+            "Después de actualizar, la app ya no se queda en «Toca para empezar» sin poder poner música",
+        ),
         "10.29" to listOf(
             "Televisor: nueva pantalla completa de la letra, con la portada grande a la izquierda y la letra a la derecha",
             "Videos: si YouTube los bloquea por un rato, la app avisa y ya no salta sola por toda la cola",

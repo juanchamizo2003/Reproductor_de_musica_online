@@ -104,6 +104,10 @@ object LyrCol {
     val on = Color.White
     val next = Color.Black.copy(alpha = 0.58f)
     fun past(c: Color) = c.copy(alpha = 0.6f)
+    /** Televisor a pantalla completa (Spotify): fondo casi negro con el tono de la portada */
+    fun deep(c1: Color): Color { val h = FloatArray(3); android.graphics.Color.colorToHSV(c1.toArgb(), h); h[1] = h[1].coerceIn(0.4f, 0.8f); h[2] = 0.17f; return Color(android.graphics.Color.HSVToColor(h)) }
+    /** …y las líneas que no suenan en un tono claro de ese color */
+    fun tint(c1: Color): Color { val h = FloatArray(3); android.graphics.Color.colorToHSV(c1.toArgb(), h); h[1] = 0.42f; h[2] = 1f; return Color(android.graphics.Color.HSVToColor(h)) }
     /** Color de fondo: el tono de la portada, medio oscuro (el blanco se lee bien y el oscuro también se distingue). */
     fun bg(c1: Color): Color {
         val hsv = FloatArray(3)
@@ -116,8 +120,8 @@ object LyrCol {
 
 /** Fondo de la letra: un solo color tomado de la portada, plano, con una sombra suave abajo. */
 @Composable
-fun LyricsBackdrop(s: Song, c1: Color, c2: Color) {
-    val base = LyrCol.bg(c1)
+fun LyricsBackdrop(s: Song, c1: Color, c2: Color, deep: Boolean = false) {
+    val base = if (deep) LyrCol.deep(c1) else LyrCol.bg(c1)
     val anim = remember { androidx.compose.animation.Animatable(base) }
     LaunchedEffect(base) { kotlinx.coroutines.withContext(ForcedMotion) { anim.animateTo(base, tween(600)) } }
     Box(Modifier.fillMaxSize().drawBehind {
@@ -127,6 +131,8 @@ fun LyricsBackdrop(s: Song, c1: Color, c2: Color) {
 
 /** Color de fondo de la letra (para el degradado de los bordes en el televisor). */
 val LocalLyrBg = androidx.compose.runtime.compositionLocalOf { Color.Black }
+/** Color de las líneas que no suenan (televisor a pantalla completa); null = estilo normal */
+val LocalLyrDim = androidx.compose.runtime.compositionLocalOf<Color?> { null }
 
 /** Bordes que se desvanecen pintando el color del fondo encima: mucho más liviano que [fadeEdges] (en el TV box esa capa trababa el movimiento). */
 @Composable
@@ -157,25 +163,15 @@ fun LyricsFullHeader(s: Song) {
     }
 }
 
-/** Televisor, pantalla completa: la portada grande, el título, el artista y el tiempo (al lado de la letra). */
+/** Televisor, pantalla completa (como Spotify): la portada grande con el título y los artistas debajo. */
 @Composable
 fun LyricsSidePanel(vm: MainVM, s: Song, mod: Modifier) {
-    val dur = vm.durMs.coerceAtLeast(1L)
-    val pos = vm.posMs.coerceIn(0L, dur)
-    fun t(ms: Long) = "${ms / 60000}:${((ms / 1000) % 60).toString().padStart(2, '0')}"
-    Column(mod.padding(start = 56.dp, end = 28.dp, top = 28.dp, bottom = 28.dp), verticalArrangement = Arrangement.Center) {
-        Cover(s, Modifier.fillMaxWidth().aspectRatio(1f, matchHeightConstraintsFirst = true).weight(1f, fill = false), radius = 14.dp, px = 600)
-        Text(s.title, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, lineHeight = 31.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 22.dp))
-        Text(s.artist, color = Color.White.copy(alpha = 0.72f), fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 4.dp))
-        Box(Modifier.padding(top = 20.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.25f))) {
-            Box(Modifier.fillMaxHeight().fillMaxWidth(pos.toFloat() / dur).clip(RoundedCornerShape(50)).background(Color.White))
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-            Text(t(pos), color = Color.White.copy(alpha = 0.75f), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Text(t(vm.durMs.coerceAtLeast(0L)), color = Color.White.copy(alpha = 0.75f), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-        }
+    Column(mod.padding(start = 48.dp, end = 40.dp, top = 40.dp, bottom = 56.dp), verticalArrangement = Arrangement.Center) {
+        Cover(s, Modifier.fillMaxWidth().aspectRatio(1f, matchHeightConstraintsFirst = true).weight(1f, fill = false), radius = 12.dp, px = 600)
+        Text(s.title, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 30.sp, lineHeight = 35.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 18.dp))
+        Text(s.artist, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -317,8 +313,10 @@ private fun LyricLine(vm: MainVM, lines: List<LrcLine>, i: Int, line: LrcLine, i
                       live: State<Long>, kara: Color?, lineColor: Color, fs: TextUnit, center: Boolean, duet: Boolean, stanza: Boolean, picked: Boolean = false) {
     val vc = VOICE_COLORS[line.voice]
     val lc = vc ?: lineColor
+    val dim = LocalLyrDim.current
     val target = when {
         isActive || picked -> lc
+        dim != null -> dim
         past -> LyrCol.past(lc)
         else -> LyrCol.next
     }
@@ -353,10 +351,10 @@ private fun LyricLine(vm: MainVM, lines: List<LrcLine>, i: Int, line: LrcLine, i
             }
         } else {
             // karaoke: lo ya cantado de la línea en blanco y lo que falta en oscuro (como Spotify)
-            val ann = if (isActive && kara != null) karaText(line.text, karaProgress(lines, i, live.value), vc ?: kara, LyrCol.next)
+            val ann = if (isActive && kara != null) karaText(line.text, karaProgress(lines, i, live.value), vc ?: kara, dim ?: LyrCol.next)
                 else AnnotatedString(line.text)
             Text(ann, textAlign = tAlign, modifier = Modifier.fillMaxWidth(if (duet && side != 1) 0.86f else 1f),
-                style = karaStyle(null, col.value, FontWeight.ExtraBold, fs, fs * 1.22f))
+                style = karaStyle(null, col.value, FontWeight.ExtraBold, if (dim != null && isActive) fs * 1.1f else fs, fs * 1.3f))
         }
     }
 }
@@ -464,7 +462,8 @@ fun PlainLyricsView(vm: MainVM, l: Lyrics, lineColor: Color, center: Boolean, fs
             verticalArrangement = Arrangement.spacedBy(30.dp)) {
             paras.forEachIndexed { k, p ->
                 val on = k == cur
-                val tgt = when { on -> lc; k < cur -> LyrCol.past(lc); else -> LyrCol.next }
+                val dimC = LocalLyrDim.current
+                val tgt = when { on -> lc; dimC != null -> dimC; k < cur -> LyrCol.past(lc); else -> LyrCol.next }
                 val pc = remember { androidx.compose.animation.Animatable(tgt) }
                 LaunchedEffect(tgt) { kotlinx.coroutines.withContext(ForcedMotion) { pc.animateTo(tgt, tween(300)) } }
                 Column(Modifier.fillMaxWidth()
