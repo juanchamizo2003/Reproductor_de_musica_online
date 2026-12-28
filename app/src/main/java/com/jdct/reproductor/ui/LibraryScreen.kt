@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -427,7 +428,13 @@ fun MiniPlayer(vm: MainVM, d: Data) {
             else Box(Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(P.overlay), contentAlignment = Alignment.Center) { Icon(Icons.Rounded.MusicNote, null, tint = P.muted) }
             Column(Modifier.weight(1f).padding(start = 2.dp)) {
                 Text(s?.title ?: "Reproducción aleatoria", color = P.fg, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(s?.artist ?: "Toca para empezar", color = P.muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val ct = vm.castTarget
+                if (ct != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Tv, null, tint = P.rose, modifier = Modifier.size(14.dp))
+                    Text(" En ${ct.name}" + (s?.artist?.let { " · $it" } ?: ""), color = P.rose, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                else Text(s?.artist ?: "Toca para empezar", color = P.muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
           }
             if (s != null) IconButton(onClick = { vm.prev() }) { Icon(Icons.Rounded.SkipPrevious, "Anterior", tint = P.fg) }

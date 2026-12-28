@@ -113,6 +113,9 @@ object Online {
         publish()
     }
 
+    /** Una canción que el celular le pasa al televisor por el Wi-Fi (no es de YouTube) */
+    fun isLan(url: String) = url.startsWith("http://") && !url.contains("youtu")
+
     fun videoId(url: String): String = runCatching {
         val u = Uri.parse(url)
         u.getQueryParameter("v") ?: if (u.host?.contains("youtu.be") == true) u.lastPathSegment else null
@@ -140,7 +143,8 @@ object Online {
         val known = synchronized(meta) { meta[id] }
         if (known != null && known.song.title == title && known.song.artist == artist) return id
         val s = Song(
-            id = id, uri = Uri.parse("$SCHEME://v/${videoId(url)}"),
+            // las que el celular le pasa al televisor por el Wi-Fi se leen directo de esa dirección
+            id = id, uri = if (isLan(url)) Uri.parse(url) else Uri.parse("$SCHEME://v/${videoId(url)}"),
             title = title.ifBlank { "Sin título" }, artist = artist.ifBlank { "Artista desconocido" }, album = album ?: "En línea",
             albumId = 0, durationMs = durSec * 1000, sizeBytes = 0, dateAddedSec = System.currentTimeMillis() / 1000,
             folder = "En línea", fileName = "", mime = "online",

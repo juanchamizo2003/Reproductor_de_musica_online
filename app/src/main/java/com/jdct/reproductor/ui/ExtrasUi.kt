@@ -446,7 +446,7 @@ fun CastSheet(vm: MainVM) {
                 Box(Modifier.size(8.dp))
             }
         }
-        Hint("Las canciones del teléfono se buscan en YouTube por nombre y artista, porque el televisor no las tiene.", Modifier.padding(top = 10.dp))
+        Hint("Las canciones del teléfono se le pasan al televisor por el Wi-Fi: deja la app abierta en el celular mientras suenan. Mientras estés conectado, los botones del celular manejan el televisor.", Modifier.padding(top = 10.dp))
         return
     }
     // ya suena en el televisor: control remoto

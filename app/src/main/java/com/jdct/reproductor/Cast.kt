@@ -173,6 +173,92 @@ object Cast {
         return ask(d, JSONObject().put("t", "play").put("items", arr).put("i", index).put("pos", posMs).put("from", from))?.optBoolean("ok") == true
     }
 
+    // ---------- celular: pasarle al televisor los archivos del teléfono ----------
+    // Las canciones del teléfono no están en el televisor: antes las buscaba en YouTube (otra versión, y si YouTube
+    // bloqueaba, fallaba y saltaba a otra). Ahora el celular le pasa el archivo mismo por el Wi-Fi.
+    private var files: ServerSocket? = null
+    private val token = java.util.UUID.randomUUID().toString().take(12)
+    private var appCtx: Context? = null
+
+    /** La IP del celular en el Wi-Fi (nula si no hay Wi-Fi) */
+    private fun myIp(ctx: Context): String? = runCatching {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        cm.getLinkProperties(cm.activeNetwork)?.linkAddresses
+            ?.map { it.address }?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }?.hostAddress
+    }.getOrNull()
+
+    /** Dirección por la que el televisor baja una canción del teléfono (y su portada), o nula si no se puede */
+    fun fileUrls(ctx: Context, id: Long): Pair<String, String>? {
+        val ip = myIp(ctx) ?: return null
+        val port = startFiles(ctx) ?: return null
+        val base = "http://$ip:$port"
+        return "$base/s/$id/$token" to "$base/c/$id/$token"
+    }
+
+    @Synchronized private fun startFiles(ctx: Context): Int? {
+        files?.takeIf { !it.isClosed }?.let { return it.localPort }
+        appCtx = ctx.applicationContext
+        val ss = runCatching { ServerSocket(0) }.getOrNull() ?: return null
+        files = ss
+        Thread({
+            while (!ss.isClosed) {
+                val s = runCatching { ss.accept() }.getOrNull() ?: break
+                Thread({ serveFile(s) }, "cast-file").apply { isDaemon = true }.start()
+            }
+        }, "cast-files").apply { isDaemon = true }.start()
+        return ss.localPort
+    }
+
+    private fun serveFile(s: Socket) = s.use { sock ->
+        runCatching {
+            sock.soTimeout = 20_000
+            val inp = sock.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+            val req = inp.readLine() ?: return@runCatching
+            var range: String? = null
+            while (true) { val h = inp.readLine() ?: break; if (h.isEmpty()) break; if (h.startsWith("Range:", true)) range = h.substringAfter(':').trim() }
+            val out = java.io.BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
+            fun fail(code: String) { out.write("HTTP/1.1 $code\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); out.flush() }
+            val parts = req.split(" ").getOrNull(1)?.trim('/')?.split("/") ?: return@runCatching fail("400 Bad Request")
+            if (parts.size != 3 || parts[2] != token) return@runCatching fail("403 Forbidden")
+            val ctx = appCtx ?: return@runCatching fail("500 Error")
+            val song = parts[1].toLongOrNull()?.let { com.jdct.reproductor.data.Library.byId(it) }?.takeIf { it.uri.scheme != com.jdct.reproductor.data.Online.SCHEME }
+                ?: return@runCatching fail("404 Not Found")
+            if (parts[0] == "c") {
+                // la portada que trae el archivo
+                val pic = runCatching { android.media.MediaMetadataRetriever().run { try { setDataSource(ctx, song.uri); embeddedPicture } finally { release() } } }.getOrNull()
+                    ?: return@runCatching fail("404 Not Found")
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: ${pic.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(pic); out.flush()
+                return@runCatching
+            }
+            val pfd = ctx.contentResolver.openFileDescriptor(song.uri, "r") ?: return@runCatching fail("404 Not Found")
+            pfd.use {
+                val fis = java.io.FileInputStream(it.fileDescriptor)
+                val total = it.statSize.takeIf { n -> n > 0 } ?: fis.channel.size()
+                // el televisor pide pedazos («Range») para poder adelantar
+                var from = 0L; var to = total - 1
+                val m = range?.let { r -> Regex("bytes=(\\d*)-(\\d*)").find(r) }
+                if (m != null) {
+                    val a = m.groupValues[1]; val b = m.groupValues[2]
+                    if (a.isNotEmpty()) { from = a.toLong(); if (b.isNotEmpty()) to = minOf(b.toLong(), total - 1) }
+                    else if (b.isNotEmpty()) from = (total - b.toLong()).coerceAtLeast(0)
+                }
+                if (from >= total) return@runCatching fail("416 Range Not Satisfiable")
+                val len = to - from + 1
+                val mime = song.mime.takeIf { x -> x.contains('/') } ?: "audio/mpeg"
+                val head = if (m != null) "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $from-$to/$total\r\n" else "HTTP/1.1 200 OK\r\n"
+                out.write("${head}Content-Type: $mime\r\nAccept-Ranges: bytes\r\nContent-Length: $len\r\nConnection: close\r\n\r\n".toByteArray())
+                if (req.startsWith("HEAD")) { out.flush(); return@runCatching }
+                fis.channel.position(from)
+                val buf = ByteArray(64 * 1024); var left = len
+                while (left > 0) {
+                    val n = fis.read(buf, 0, minOf(buf.size.toLong(), left).toInt()); if (n <= 0) break
+                    out.write(buf, 0, n); left -= n
+                }
+                out.flush()
+            }
+        }
+    }
+
     fun command(d: Device, c: String): Boolean = ask(d, JSONObject().put("t", "cmd").put("c", c))?.optBoolean("ok") == true
 
     fun state(d: Device): State? = ask(d, JSONObject().put("t", "state"))?.takeIf { it.has("ti") }?.let {

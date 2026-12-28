@@ -961,7 +961,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { androidx.compose.runtime.snapshotFlow { curId }.collect { id -> lyrAdjust = false; lyrMoved = 0; id?.let { autoLyricsFor(it) } } }
         viewModelScope.launch {
             while (isActive) {
-                controller?.let { c ->
+                if (castOn) castPos()?.let { posMs = it }
+                else controller?.let { c ->
                     posMs = c.currentPosition.coerceAtLeast(0)
                     // cuánto hay cargado (las en línea lo muestran en la barra, como en un video)
                     bufMs = c.bufferedPosition.coerceAtLeast(0)
@@ -1039,7 +1040,11 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             played.remove(prev); played.remove(now); played.add(0, prev)
             while (played.size > 60) played.removeAt(played.lastIndex)
         }
-        isPlaying = c.isPlaying
+        if (castOn) {
+            // suena en el televisor: si algo lo hace sonar aquí (la notificación, los audífonos), se pausa aquí y sigue allá
+            if (c.isPlaying) { c.pause(); castCommand("play") }
+            isPlaying = castState?.playing ?: false
+        } else isPlaying = c.isPlaying
         loading = c.playWhenReady && c.playbackState == Player.STATE_BUFFERING
         repeat = c.repeatMode
         curIndex = c.currentMediaItemIndex
@@ -1049,8 +1054,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             runCatching { reshuffleNextRound(c) }
         }
         queue = List(c.mediaItemCount) { c.getMediaItemAt(it).mediaId.toLongOrNull() ?: -1L }
-        if (prev != now) maybeRadio(c)
-        durMs = c.duration.coerceAtLeast(0)
+        if (prev != now && !castOn) maybeRadio(c)
+        if (!castOn) durMs = c.duration.coerceAtLeast(0)
     }
 
     /** Radio: al llegar a la última canción en línea, se agregan más del mismo artista para que no pare */
@@ -1431,39 +1436,88 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         val cur = curId ?: run { toast("Pon una canción primero"); return }
         val q = queue.ifEmpty { listOf(cur) }
-        val from = q.indexOf(cur).coerceAtLeast(0)
-        val items = q.drop(from).take(41).mapNotNull { id ->
-            val s = Library.byId(id) ?: return@mapNotNull null
-            com.jdct.reproductor.Cast.Item(com.jdct.reproductor.data.Online.url(id).orEmpty(), s.title, s.artist, s.durationMs / 1000,
-                com.jdct.reproductor.data.Online.item(id)?.thumb)
+        castSend(d, q, q.indexOf(cur).coerceAtLeast(0), c.currentPosition, first = true)
+    }
+
+    /** Las canciones de la cola desde [from], listas para el televisor (las del teléfono van por el Wi-Fi) */
+    private fun castItems(ids: List<Long>, from: Int): List<com.jdct.reproductor.Cast.Item> = ids.drop(from).take(41).mapNotNull { id ->
+        val s = Library.byId(id) ?: return@mapNotNull null
+        val yt = com.jdct.reproductor.data.Online.url(id)
+        if (yt != null) com.jdct.reproductor.Cast.Item(yt, s.title, s.artist, s.durationMs / 1000, com.jdct.reproductor.data.Online.item(id)?.thumb)
+        else {
+            val lan = com.jdct.reproductor.Cast.fileUrls(ctx, id)
+            com.jdct.reproductor.Cast.Item(lan?.first.orEmpty(), s.title, s.artist, s.durationMs / 1000, lan?.second)
         }
-        if (items.isEmpty()) return
-        val pos = c.currentPosition
+    }
+
+    private fun castSend(d: com.jdct.reproductor.Cast.Device, ids: List<Long>, from: Int, pos: Long, first: Boolean) {
         castBusy = true
         viewModelScope.launch {
             val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.jdct.reproductor.Cast.send(d, items, 0, pos, com.jdct.reproductor.Cast.deviceName(ctx))
+                val items = castItems(ids, from)
+                items.isNotEmpty() && com.jdct.reproductor.Cast.send(d, items, 0, pos, com.jdct.reproductor.Cast.deviceName(ctx))
             }
             castBusy = false
             if (!ok) { toast("${d.name} no respondió. Abre Música en el televisor y que estén en el mismo Wi-Fi"); return@launch }
             controller?.pause()
-            castTarget = d
-            toast("Sonando en ${d.name}")
+            castState = null; castShown = null
+            if (castTarget != d) { castTarget = d; castFollow(d) }
+            if (first) toast("Sonando en ${d.name}. Los botones de aquí manejan el televisor")
         }
     }
 
     fun castCommand(cmd: String) {
         val d = castTarget ?: return
+        // se ve enseguida en el celular, sin esperar a que conteste el televisor
+        castState?.let { st -> if (cmd == "toggle") castState = st.copy(playing = !st.playing) }
         viewModelScope.launch {
             val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.Cast.command(d, cmd) }
             if (!ok) toast("${d.name} no respondió")
-            kotlinx.coroutines.delay(600); castPoll()
+            kotlinx.coroutines.delay(500); castPoll()
         }
     }
 
+    private var castAt = 0L
+    private var castShown: String? = null
+    private var castMiss = 0
     suspend fun castPoll() {
         val d = castTarget ?: return
-        castState = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.Cast.state(d) }
+        val st = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.Cast.state(d) }
+        if (castTarget != d) return
+        if (st == null) {
+            // si el televisor deja de contestar un rato (se apagó o se cerró la app), se vuelve a manejar el celular
+            if (++castMiss >= 6) { castForget(); toast("Se perdió la conexión con ${d.name}") }
+            return
+        }
+        castMiss = 0
+        castState = st; castAt = System.currentTimeMillis()
+        isPlaying = st.playing
+        if (st.durMs > 0) durMs = st.durMs
+        posMs = st.posMs
+        // el celular muestra la misma canción que suena allá (en pausa aquí): título, portada y letra
+        if (st.title.isNotBlank() && st.title != castShown) {
+            castShown = st.title
+            val c = controller ?: return
+            val key = com.jdct.reproductor.data.NameClean.ascii(st.title.lowercase())
+            val i = queue.indexOfFirst { id -> Library.byId(id)?.title?.let { com.jdct.reproductor.data.NameClean.ascii(it.lowercase()) } == key }
+            if (i >= 0 && i != c.currentMediaItemIndex) { c.playWhenReady = false; c.seekTo(i, 0) }
+        }
+    }
+
+    /** Mientras suena en el televisor, se le pregunta cada segundo qué suena */
+    private var castJob: kotlinx.coroutines.Job? = null
+    /** Campo simple (no estado de Compose): se lee desde el arranque, antes de que existan los demás */
+    private var castOn = false
+    private fun castFollow(d: com.jdct.reproductor.Cast.Device) {
+        castJob?.cancel(); castMiss = 0; castOn = true
+        castJob = viewModelScope.launch { while (isActive && castTarget == d) { castPoll(); delay(1000) } }
+    }
+
+    /** La posición que se ve en el celular corre sola entre una pregunta y otra */
+    private fun castPos(): Long? {
+        val st = castState ?: return null
+        val p = st.posMs + if (st.playing) System.currentTimeMillis() - castAt else 0
+        return if (st.durMs > 0) p.coerceAtMost(st.durMs) else p
     }
 
     /** Vuelve a sonar aquí, en la canción y el segundo en que iba el televisor (y el televisor se pausa) */
@@ -1471,7 +1525,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         val d = castTarget ?: return
         viewModelScope.launch {
             val st = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.jdct.reproductor.Cast.state(d).also { com.jdct.reproductor.Cast.command(d, "pause") } }
-            castTarget = null; castState = null
+            castForget()
             val c = controller ?: return@launch
             if (st != null) {
                 val key = com.jdct.reproductor.data.NameClean.ascii(st.title.lowercase())
@@ -1483,7 +1537,11 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun castForget() { castTarget = null; castState = null }
+    fun castForget() {
+        castJob?.cancel(); castJob = null; castOn = false
+        castTarget = null; castState = null; castShown = null
+        controller?.let { isPlaying = it.isPlaying; if (it.duration > 0) durMs = it.duration; posMs = it.currentPosition.coerceAtLeast(0) }
+    }
 
     /** Televisor: lo que llega del celular */
     private val castReceiver by lazy { object : com.jdct.reproductor.Cast.Receiver {
@@ -1496,6 +1554,9 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 "play" -> { p.prepare(); p.play() }
                 "next" -> next()
                 "prev" -> prev()
+                else -> if (c.startsWith("seek:")) c.substringAfter(':').toLongOrNull()?.let { ms ->
+                    p.seekTo(ms); if (!p.isPlaying) { p.prepare(); p.play() }
+                }
             }
         }
         override fun state(): com.jdct.reproductor.Cast.State? {
@@ -1569,8 +1630,11 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         unshuffled = ids + rest
         saveShuffle()
         val order = (if (shuffle) listOf(startId) + ids.filter { it != startId }.shuffled() else ids) + (if (shuffle) rest.shuffled() else rest)
-        c.setMediaItems(order.map(Items::stub), order.indexOf(startId).coerceAtLeast(0), 0L)
+        val at = order.indexOf(startId).coerceAtLeast(0)
+        c.setMediaItems(order.map(Items::stub), at, 0L)
         c.prepare()
+        // conectado al televisor: lo que elijas aquí suena allá (aquí queda en pausa, mostrando lo mismo)
+        if (castOn) castTarget?.let { d -> if (autoplay) { castSend(d, order, at, 0L, first = false); return } }
         if (autoplay) c.play()
     }
 
@@ -1591,6 +1655,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     }
 
     fun toggle(fallback: () -> List<Long>) {
+        if (castOn) { castCommand("toggle"); return }
         val c = controller ?: return
         if (c.mediaItemCount == 0) { viewModelScope.launch { Library.loaded.first { it }; if (!restoreSaved(c, play = true)) shuffleAll(fallback()) }; return }
         if (c.isPlaying) c.pause() else {
@@ -1601,12 +1666,14 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     /** Siguiente: en la última vuelve a la primera (en aleatorio, esa ya es de un orden nuevo). */
     fun next() {
+        if (castOn) { castCommand("next"); return }
         val c = controller ?: return
         if (c.hasNextMediaItem()) c.seekToNextMediaItem() else if (c.mediaItemCount > 0) c.seekTo(0, 0)
         if (tourStep < 0) c.play()
     }
     /** Anterior: en la primera va a la última de la lista (con cualquier modo de repetir; antes no hacía nada). */
     fun prev() {
+        if (castOn) { castCommand("prev"); return }
         val c = controller ?: return
         // en la primera se maneja aquí siempre (con «repetir todo» el reproductor daba la vuelta solo y la lista se mezclaba)
         if (c.currentMediaItemIndex > 0 && c.hasPreviousMediaItem()) c.seekToPreviousMediaItem()
@@ -1642,6 +1709,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun liveSpeed(): Float = runCatching { controller?.playbackParameters?.speed }.getOrNull() ?: 1f
     /** Mover la barra: salta a ese punto y, si estaba en pausa, empieza a sonar desde ahí */
     fun seek(ms: Long) {
+        if (castOn) {
+            castState?.let { castState = it.copy(posMs = ms); castAt = System.currentTimeMillis() }; posMs = ms
+            castCommand("seek:$ms"); return
+        }
         val c = controller ?: return
         c.seekTo(ms); posMs = ms
         if (!c.isPlaying && c.mediaItemCount > 0) { if (c.playbackState == androidx.media3.common.Player.STATE_ENDED || c.playbackState == androidx.media3.common.Player.STATE_IDLE) c.prepare(); c.play() }

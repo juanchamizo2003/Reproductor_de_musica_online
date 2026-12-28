@@ -155,6 +155,12 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.32" to listOf(
+            "Televisor: mientras suena allá, los botones del celular (reproducir, siguiente, anterior y la barra) manejan el televisor",
+            "Televisor: el celular muestra la canción que suena allá, con su portada, su tiempo y su letra",
+            "Televisor: lo que elijas en el celular mientras estás conectado suena en el televisor",
+            "Televisor: las canciones del teléfono se le pasan por el Wi-Fi tal cual (ya no se buscan en YouTube ni salta a otra)",
+        ),
         "10.31" to listOf(
             "Videos: la letra ya no va adelantada en los videoclips con intro (se ajusta sola)",
             "Videos: el botón «Letra» permite atrasarla o adelantarla de a 1 segundo (se recuerda en cada canción)",
