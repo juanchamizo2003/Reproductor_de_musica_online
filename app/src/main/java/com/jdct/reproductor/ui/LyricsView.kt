@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -152,6 +153,28 @@ fun LyricsFullHeader(s: Song) {
         Column(Modifier.padding(start = 14.dp).weight(1f)) {
             Text(s.title, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = if (tv) 19.sp else 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(s.artist, color = Color.White.copy(alpha = 0.7f), fontWeight = FontWeight.SemiBold, fontSize = if (tv) 15.sp else 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Televisor, pantalla completa: la portada grande, el título, el artista y el tiempo (al lado de la letra). */
+@Composable
+fun LyricsSidePanel(vm: MainVM, s: Song, mod: Modifier) {
+    val dur = vm.durMs.coerceAtLeast(1L)
+    val pos = vm.posMs.coerceIn(0L, dur)
+    fun t(ms: Long) = "${ms / 60000}:${((ms / 1000) % 60).toString().padStart(2, '0')}"
+    Column(mod.padding(start = 56.dp, end = 28.dp, top = 28.dp, bottom = 28.dp), verticalArrangement = Arrangement.Center) {
+        Cover(s, Modifier.fillMaxWidth().aspectRatio(1f, matchHeightConstraintsFirst = true).weight(1f, fill = false), radius = 14.dp, px = 600)
+        Text(s.title, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, lineHeight = 31.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 22.dp))
+        Text(s.artist, color = Color.White.copy(alpha = 0.72f), fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp))
+        Box(Modifier.padding(top = 20.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.25f))) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(pos.toFloat() / dur).clip(RoundedCornerShape(50)).background(Color.White))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            Text(t(pos), color = Color.White.copy(alpha = 0.75f), fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Text(t(vm.durMs.coerceAtLeast(0L)), color = Color.White.copy(alpha = 0.75f), fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
     }
 }

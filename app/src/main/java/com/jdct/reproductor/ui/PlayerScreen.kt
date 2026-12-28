@@ -760,8 +760,13 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
         val l = lyrics
         val onC = if (lineColor == P.fg) Color.White else lineColor
         androidx.compose.runtime.CompositionLocalProvider(LocalLyrBg provides LyrCol.bg(c1)) {
-        Column(Modifier.fillMaxSize()) {
-        if (vm.lyrFull && l != null) LyricsFullHeader(s)
+        // televisor (pantalla ancha) en pantalla completa: a la izquierda la portada grande con el título y el tiempo,
+        // a la derecha la letra grande alineada a la izquierda
+        val side = wideFull && l != null
+        Row(Modifier.fillMaxSize()) {
+        if (side) LyricsSidePanel(vm, s, Modifier.weight(0.36f).fillMaxHeight())
+        Column(Modifier.weight(if (side) 0.64f else 1f).fillMaxHeight()) {
+        if (vm.lyrFull && l != null && !side) LyricsFullHeader(s)
         Box(Modifier.weight(1f).fillMaxWidth()) {
         when {
             l == null -> Column(Modifier.fillMaxSize().clickable { vm.lyrMode = false }, verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -779,12 +784,11 @@ private fun LyricsBox(vm: MainVM, s: com.jdct.reproductor.data.Song, kara: Color
             // normal: tocar vuelve a la portada. Pantalla completa: tocar una línea salta a esa parte.
             // en los dos se puede deslizar; al soltar vuelve sola a la línea que suena
             // estilo Spotify: lo que suena en blanco (o en el color que se eligió para la letra)
-            l.synced -> SyncedLyricsView(vm, l, kara?.let { if (it == c1 || it == lineColor) onC else it }, onC, center, sizes[vm.lyrSize])
-            else -> PlainLyricsView(vm, l, onC, center, sizes[vm.lyrSize])
+            l.synced -> SyncedLyricsView(vm, l, kara?.let { if (it == c1 || it == lineColor) onC else it }, onC, center && !side, sizes[vm.lyrSize])
+            else -> PlainLyricsView(vm, l, onC, center && !side, sizes[vm.lyrSize])
         }
         }
-        // pantalla completa: el tiempo abajo, fino, para no salir de la letra
-        if (wideFull && l != null) LyricsFullProgress(vm)
+        }
         }
         }
         // la IA trabajando: progreso y botón para detener

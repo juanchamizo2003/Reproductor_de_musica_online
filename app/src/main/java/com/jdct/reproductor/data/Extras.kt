@@ -155,6 +155,11 @@ object Extras {
 
     /** Novedades de cada versión: se muestran una vez al abrir la app después de actualizar (van en la app: sin internet también) */
     val WHATS_NEW = mapOf(
+        "10.29" to listOf(
+            "Televisor: nueva pantalla completa de la letra, con la portada grande a la izquierda y la letra a la derecha",
+            "Videos: si YouTube los bloquea por un rato, la app avisa y ya no salta sola por toda la cola",
+            "Videos en el televisor: ◀ ▶ adelantan o retroceden 10 segundos",
+        ),
         "10.28" to listOf(
             "Televisor: la letra en pantalla completa ocupa toda la pantalla, y el paso de una línea a otra es más fluido",
             "Televisor: la línea de la letra debajo del título sale más grande",

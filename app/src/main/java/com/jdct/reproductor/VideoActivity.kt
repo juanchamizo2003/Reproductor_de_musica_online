@@ -78,6 +78,10 @@ class VideoActivity : ComponentActivity() {
     private var prefMax: Int? = null
     private lateinit var titleView: TextView
     /** reintentos seguidos tras un corte de lectura */
+    companion object {
+        /** Hasta cuándo YouTube tiene bloqueados los videos (vale para todas las veces que se abre el video) */
+        @Volatile var botUntil = 0L
+    }
     private var retries = 0
     /** veces que se pidieron direcciones nuevas porque YouTube negó las anteriores */
     private var renews = 0
@@ -89,8 +93,10 @@ class VideoActivity : ComponentActivity() {
         loading.visibility = View.VISIBLE
         job?.cancel()
         job = lifecycleScope.launch {
-            val got = withContext(Dispatchers.IO) { runCatching { YtDownloader.videoOptions(u) to YtDownloader.lastInfo }.getOrNull() }
+            val res = withContext(Dispatchers.IO) { runCatching { YtDownloader.videoOptions(u) to YtDownloader.lastInfo } }
             if (i != idx) return@launch
+            if (isBot(res.exceptionOrNull())) { showBot(); return@launch }
+            val got = res.getOrNull()
             val list = got?.first?.filter { !it.audioOnly }.orEmpty()
             val inf = got?.second
             if (list.isEmpty() || inf == null) {
@@ -246,6 +252,8 @@ class VideoActivity : ComponentActivity() {
         // la barra de arriba aparece y se esconde junto con los controles
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> bar.visibility = v })
         setContentView(root)
+        // barra de tiempo con el control: cada ◀ ▶ mueve 10 segundos (antes saltaba en pedazos grandes)
+        view.findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.setKeyTimeIncrement(10_000)
         // televisor: desde los controles del centro, la flecha arriba llega a la barra de arriba (Volver, calidad, Descargar)
         // y la flecha abajo vuelve a los controles (antes no se llegaba a esos botones con el control remoto)
         if (Tv.on(this)) {
@@ -268,6 +276,20 @@ class VideoActivity : ComponentActivity() {
         load(idx)
     }
 
+    /** ¿YouTube bloqueó por un rato las consultas desde esta conexión? («confirma que no eres un robot») */
+    private fun isBot(e: Throwable?): Boolean = generateSequence(e) { it.cause }.any {
+        it.javaClass.simpleName.contains("NotBot") || it is org.schabi.newpipe.extractor.exceptions.ReCaptchaException ||
+            it.message.orEmpty().contains("not a bot", true)
+    }
+
+    /** Bloqueo: se avisa en la pantalla y no se sigue preguntando (cada intento lo alargaba) */
+    private fun showBot() {
+        botUntil = System.currentTimeMillis() + 5 * 60_000
+        loading.visibility = View.GONE
+        notice.text = "YouTube está bloqueando los videos por un rato desde tu internet\n(pide confirmar que no eres un robot).\nLa música sigue funcionando. Prueba los videos en unos minutos."
+        notice.visibility = View.VISIBLE
+    }
+
     /** Abre el video [i] de la lista: busca su enlace (si hace falta), sus calidades, y lo pone */
     private fun load(i: Int) {
         val p = player ?: return
@@ -281,10 +303,12 @@ class VideoActivity : ComponentActivity() {
         notice.visibility = View.GONE
         qualityBtn.text = "Calidad"
         loading.visibility = View.VISIBLE
+        // bloqueado hace poco: ni se pregunta (solo lo alargaría)
+        if (System.currentTimeMillis() < botUntil) { showBot(); return }
         job = lifecycleScope.launch {
             suspend fun fetch() = withContext(Dispatchers.IO) {
                 noticeMsg = null
-                fun isRestricted(e: Throwable) = e.javaClass.simpleName.contains("AgeRestricted") ||
+                fun isRestricted(e: Throwable) = !isBot(e) && e.javaClass.simpleName.contains("AgeRestricted") ||
                     e.message.orEmpty().let { m -> m.contains("confirm your age", true) || m.contains("LOGIN_REQUIRED") || m.contains("age-restricted", true) }
                 // sin enlace: el primer video que da YouTube para «artista título»
                 val found = if (item.url != null) emptyList() else YtDownloader.search(item.q!!, "videos").items.filter { it.kind == "song" }.take(3).map { it.url }
@@ -294,7 +318,7 @@ class VideoActivity : ComponentActivity() {
                 if (first != null) {
                     try { val o = YtDownloader.videoOptions(first); ytUrl = first; return@withContext o to YtDownloader.lastInfo }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (e: Throwable) { last = e; android.util.Log.w("JdctVideo", "no se pudo abrir $first", e) }
+                    catch (e: Throwable) { last = e; android.util.Log.w("JdctVideo", "no se pudo abrir $first", e); if (isBot(e)) throw e }
                 }
                 // tiene restricción de edad (o no está): la canción con su portada (la versión de YouTube Music)
                 val plan = listOfNotNull(item.song) + if (last != null && isRestricted(last) && item.song != null) emptyList() else found.drop(1)
@@ -307,13 +331,13 @@ class VideoActivity : ComponentActivity() {
                         return@withContext o to YtDownloader.lastInfo
                     }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                    catch (e: Throwable) { last = e; android.util.Log.w("JdctVideo", "no se pudo abrir $u", e) }
+                    catch (e: Throwable) { last = e; android.util.Log.w("JdctVideo", "no se pudo abrir $u", e); if (isBot(e)) throw e }
                 }
                 throw last ?: IllegalStateException("No se encontró el video en YouTube")
             }
             // un intento más si YouTube falla de pasada
             var r = runCatching { fetch() }
-            if (r.isFailure && r.exceptionOrNull() !is kotlinx.coroutines.CancellationException && i == idx) {
+            if (r.isFailure && r.exceptionOrNull() !is kotlinx.coroutines.CancellationException && !isBot(r.exceptionOrNull()) && i == idx) {
                 kotlinx.coroutines.delay(1500); r = runCatching { fetch() }
             }
             if (i != idx) return@launch
@@ -321,6 +345,8 @@ class VideoActivity : ComponentActivity() {
                 val e = r.exceptionOrNull()
                 if (e is kotlinx.coroutines.CancellationException) return@launch
                 android.util.Log.w("JdctVideo", "falló el video ${i + 1}: ${item.title}", e)
+                // bloqueo: no pasa solo al siguiente (antes recorría toda la cola sin mostrar ningún video)
+                if (isBot(e)) { showBot(); return@launch }
                 val name = e?.javaClass?.simpleName.orEmpty()
                 val why = when {
                     e is org.schabi.newpipe.extractor.exceptions.ReCaptchaException -> "YouTube pidió verificar que no eres un robot"
@@ -438,6 +464,15 @@ class VideoActivity : ComponentActivity() {
                 android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> c.seekTo(c.currentPosition + 15_000)
                 android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> c.seekTo((c.currentPosition - 5_000).coerceAtLeast(0))
                 else -> if (c.isPlaying) c.pause() else c.play()
+            }
+            return true
+        }
+        if (c != null && ::view.isInitialized && Tv.on(this) && !view.isControllerFullyVisible &&
+            (k == android.view.KeyEvent.KEYCODE_DPAD_LEFT || k == android.view.KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                val d = if (k == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) 10_000L else -10_000L
+                c.seekTo((c.currentPosition + d).coerceIn(0L, maxOf(0L, c.duration)))
+                view.showController()
             }
             return true
         }
